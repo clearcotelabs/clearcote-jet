@@ -589,3 +589,11 @@ def test_answer_checks_before_unsure_clicks_are_capped(monkeypatch):
     monkeypatch.setattr(agent, "answered", answered)
     asyncio.run(agent.run(Session(pages), "Read the last page", url="https://x.test/0"))
     assert len(asked) == agent.MAX_ANSWER_CHECKS
+
+
+def test_the_answer_check_reads_the_page_without_its_menus():
+    from clearcote_jet.model import readable
+    md = ("- [Domains](https://x.test/domains)\n- [About](https://x.test/about)\n\n# Example Domains\n\n"
+          "A number of domains are kept for [documentation](https://x.test/doc).\n\n- [RFC 6761](https://x.test/r) (RFC)\n"
+          "-\n\n\n\nLast revised.")
+    assert readable(md) == "# Example Domains\n\nA number of domains are kept for documentation.\n\nLast revised."

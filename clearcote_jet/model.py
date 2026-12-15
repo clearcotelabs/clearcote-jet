@@ -354,6 +354,18 @@ async def field_text(context):
                    "usage": result.get("usage", {}), "billed": False}
 
 
+# A line that is only a link (a menu or footer entry): it drowns a page's own text for the answer check.
+LINK_ONLY = re.compile(r"^\s*(?:[-*+]|\d+\.)?\s*(?:\[[^\]]*\]\([^)]*\)\s*(?:\([^)]*\))?\s*)?$")
+
+
+def readable(markdown):
+    """Page markdown as the answer check reads it: without lines that are only links, links as their text. With the
+    menus and footers of iana.org in it, the check said "not answered" on the very page that answered (2026-12-15)."""
+    lines = [line for line in markdown.splitlines() if not (line.strip() and LINK_ONLY.match(line))]
+    text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", "\n".join(lines))
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
 async def answered(goal, start_url, page, history):
     """Whether a run about to end BLOCKED has in fact done its goal: (evidence quote, info), or (None, info) when not,
     or (None, None) without a text model (TEXT_MODEL_*: one small request, only on a run that would end blocked).
@@ -363,12 +375,13 @@ async def answered(goal, start_url, page, history):
     model = os.environ.get("TEXT_MODEL")
     if not key or not base or not model:
         return None, None
-    context = {"goal": goal, "start_url": start_url, "page": {**page, "text": page["text"][:6000]},
+    context = {"goal": goal, "start_url": start_url, "page": {**page, "text": readable(page["text"])[:6000]},
                "steps": [{"action": h.get("action"), "url": h.get("url"), "led_to": h.get("led_to")}
                          for h in history[-8:]]}
     body = {
         "model": model,
         "max_tokens": 512,
+        "temperature": 0,
         "response_format": {"type": "json_object"},
         "messages": [{"role": "system", "content": ANSWERED}, {"role": "user", "content": json.dumps(context)}],
     }
