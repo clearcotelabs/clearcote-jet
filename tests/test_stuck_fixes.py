@@ -525,3 +525,67 @@ def test_a_run_that_took_steps_is_not_checked(monkeypatch):
     session = Session([start, opened])
     result = asyncio.run(agent.run(session, "Read the heading of the page the link opens", url="https://example.test/"))
     assert result["status"] == "blocked" and asked == []
+
+
+# --- an unsure click after the right page opened: the goal may be done there already (2026-12-15) ------------------
+
+def clicks(plan):
+    """A decision model that takes the clicks of `plan` in order, each (label, probability), then says BLOCKED."""
+    plan = list(plan)
+
+    async def choose(state, goal, history):
+        if not plan:
+            return {"action": {"kind": "blocked", "label": "BLOCKED"}, "operation": "BLOCKED", "probability": 1,
+                    "confidence": 1, "alternatives": [], "usage": {}, "latency_ms": 1}
+        label, p = plan.pop(0)
+        action = next(a for a in state["actions"] if a["label"] == label)
+        return {"action": action, "operation": "CLICK", "probability": p, "confidence": p, "alternatives": [],
+                "usage": {}, "latency_ms": 1}
+    return choose
+
+
+def checker(yes_on=()):
+    asked = []
+
+    async def answered(goal, start_url, page, history):
+        asked.append(page["url"])
+        if page["url"] in yes_on:
+            return "Example Domains", {"model": "m", "latency_ms": 1, "usage": {}}
+        return None, {"model": "m", "latency_ms": 1, "usage": {}}
+    return asked, answered
+
+
+def test_an_unsure_click_off_a_page_that_answers_the_goal_is_not_taken(monkeypatch):
+    start = state("Example Domain", [link(1, "Learn more")], url="https://example.test/")
+    help_page = state("Example Domains", [link(2, "Homepage")], url="https://iana.test/help")
+    asked, answered = checker(yes_on={"https://iana.test/help"})
+    monkeypatch.setattr(agent, "choose", clicks([("Learn more", 1.0), ("Homepage", 0.04)]))
+    monkeypatch.setattr(agent, "answered", answered)
+    session = Session([start, help_page])
+    goal = "Click the Learn more link and read the heading of the page it opens."
+    result = asyncio.run(agent.run(session, goal, url="https://example.test/"))
+    assert [a[1] for a in session.acted] == ["Learn more"]  # Homepage never clicked
+    assert result["status"] == "done" and "Example Domains" in str(result["detail"])
+    assert asked == ["https://iana.test/help"]  # the sure click on the start page was not checked
+
+
+def test_an_unsure_click_goes_ahead_when_the_page_does_not_answer_and_a_page_is_checked_once(monkeypatch):
+    home = state("Shop", [link(1, "Menu"), link(2, "Hours")], url="https://shop.test/")
+    menu_open = state("Shop menu", [link(1, "Menu"), link(2, "Hours")], url="https://shop.test/")
+    hours = state("Open 9-17", [], url="https://shop.test/hours")
+    asked, answered = checker()
+    monkeypatch.setattr(agent, "choose", clicks([("Menu", 0.3), ("Hours", 0.4)]))
+    monkeypatch.setattr(agent, "answered", answered)
+    session = Session([home, menu_open, hours])
+    asyncio.run(agent.run(session, "Find the opening hours", url="https://shop.test/"))
+    assert [a[1] for a in session.acted] == ["Menu", "Hours"]
+    assert asked == ["https://shop.test/"]  # the second unsure click on the same page asks nothing
+
+
+def test_answer_checks_before_unsure_clicks_are_capped(monkeypatch):
+    pages = [state(f"Page {i}", [link(i, f"Next {i}")], url=f"https://x.test/{i}") for i in range(6)]
+    asked, answered = checker()
+    monkeypatch.setattr(agent, "choose", clicks([(f"Next {i}", 0.1) for i in range(5)]))
+    monkeypatch.setattr(agent, "answered", answered)
+    asyncio.run(agent.run(Session(pages), "Read the last page", url="https://x.test/0"))
+    assert len(asked) == agent.MAX_ANSWER_CHECKS

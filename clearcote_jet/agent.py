@@ -20,6 +20,11 @@ BLOCKED_WAIT_SECONDS = 6
 # A BLOCKED becomes the model's best untried click when clicking had at least this much of its weight (P(CLICK) times
 # the target's probability): a real candidate, not noise.
 FALLBACK_MIN = 0.02
+# A click the decision model is this unsure of (its target's probability) may be wandering on from a page that already
+# answers the goal: the text model checks that page first. On 2026-12-15 every goal-named click came at 1.0 and every
+# click that wandered off the right page ("Homepage" after "Learn more") at 0.02-0.36.
+UNSURE_CLICK = 0.5
+MAX_ANSWER_CHECKS = 3  # per run, and at most once per page: each is one text-model request
 
 
 def _hidden(action):
@@ -150,6 +155,22 @@ def anchored(goal, start_url, url):
             "mean that page, not the page shown now.)")
 
 
+async def _check_answered(goal, start_url, shown, history):
+    """model.answered, where a failed request is no answer (the check is a bonus: the run goes on as it would)."""
+    try:
+        return await answered(goal, start_url, shown, history)
+    except Exception:  # noqa: BLE001
+        return None, None
+
+
+async def _shown(session, page, state):
+    """The page as the answer check reads it: its URL, title and the markdown around the current screen."""
+    chunks = split_chunks(await session.settled_markdown(page))
+    start = screen_anchor(chunks, state["text"])
+    window = chunks[start:start + MAX_RANKED_BLOCKS]
+    return {"url": state["url"], "title": state.get("title") or "", "text": "\n\n".join(window) or state["text"]}
+
+
 def _retraces(action, state, history):
     """A click taken from this page before that led to another page, and the run is back here: taking it again walks
     a circle (the rules forbid following a path twice; the model did anyway, 2026-12-15)."""
@@ -242,6 +263,7 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
     retried_on = set()
     fell_back = set()  # pages where a BLOCKED was already turned into the model's best untried click
     picked_suggestions = set()  # suggestions chosen because they match what was typed (once each)
+    checked_on = set()  # pages the answer check already looked at (before an unsure click)
     # (kind, label, text) of an action that changed nothing, with the URL it was tried on: not done again there.
     useless = set()
 
@@ -333,6 +355,19 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                 status = operation.lower()
                 break
             verdict = None
+            if (action.get("kind") == "click" and decision.get("probability", 1) < UNSURE_CLICK
+                    and _page_of(state["url"]) not in checked_on and len(checked_on) < MAX_ANSWER_CHECKS):
+                # Unsure where to click next: the goal may be done on this page already (the decision model rarely
+                # says DONE for a goal that only asks to read). Asked once per page, before the click leaves it.
+                checked_on.add(_page_of(state["url"]))
+                evidence, info = await _check_answered(goal, start_url, await _shown(session, page, state), history)
+                if info:
+                    text_calls += 1
+                    timing["value_ms"] += info["latency_ms"]
+                    add_usage(text_usage, info.get("usage"))
+                if evidence:
+                    status, detail = "done", Said("the page shows what the goal asks for: ", Quote(evidence))
+                    break
             if _retraces(action, state, history):
                 # Back on a page, about to take a click that already led away from it: a circle. Decide again without
                 # the clicks that retrace a path; with no other control left, the run is blocked, not out of budget.
@@ -452,10 +487,7 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
             # 2026-12-15: "the heading of the page it opens" answered from the About page two clicks later).
             shown = {"url": state["url"], "title": state.get("title") or "",
                      "text": "\n\n".join(window) or state["text"]}
-            try:
-                evidence, info = await answered(goal, start_url, shown, history)
-            except Exception:  # noqa: BLE001 - the check is a bonus: a failed request keeps the run blocked
-                evidence, info = None, None
+            evidence, info = await _check_answered(goal, start_url, shown, history)
             if info:
                 text_calls += 1
                 timing["value_ms"] += info["latency_ms"]
