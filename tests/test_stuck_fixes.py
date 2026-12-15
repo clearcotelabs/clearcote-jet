@@ -437,3 +437,69 @@ def test_clicking_the_same_control_again_on_one_page_is_no_circle():
     page = {"url": "https://x.test/cart"}
     history = [{"kind": "click", "action": "Add", "url": "https://x.test/cart", "led_to": "https://x.test/cart"}]
     assert not agent._retraces(add, page, history)
+
+
+# --- a read-only goal BLOCKED with its answer on screen: the text model checks the page -----------------------------
+
+def blocked_model():
+    async def choose(state, goal, history):
+        return {"action": {"kind": "blocked", "label": "BLOCKED"}, "operation": "BLOCKED", "probability": 1,
+                "confidence": 1, "alternatives": [], "usage": {}, "latency_ms": 1}
+    return choose
+
+
+def test_a_blocked_run_whose_page_answers_the_goal_is_done(monkeypatch):
+    seen = []
+
+    async def answered(goal, start_url, page, history):
+        seen.append((goal, start_url, page["url"]))
+        return "Example Domain", {"model": "m", "latency_ms": 1, "usage": {"prompt_tokens": 100}}
+    monkeypatch.setattr(agent, "choose", blocked_model())
+    monkeypatch.setattr(agent, "answered", answered)
+    page = state("Example Domain", [], url="https://example.test/")
+    result = asyncio.run(agent.run(Session([page]), "Return the main heading of this page.", url="https://example.test/"))
+    assert result["status"] == "done" and "Example Domain" in str(result["detail"])
+    assert seen == [("Return the main heading of this page.", "https://example.test/", "https://example.test/")]
+
+
+@pytest.mark.parametrize("reply", [(None, {"model": "m", "latency_ms": 1, "usage": {}}), (None, None)])
+def test_a_blocked_run_stays_blocked_when_the_page_does_not_answer_or_there_is_no_text_model(monkeypatch, reply):
+    async def answered(goal, start_url, page, history):
+        return reply
+    monkeypatch.setattr(agent, "choose", blocked_model())
+    monkeypatch.setattr(agent, "answered", answered)
+    page = state("Sign in", [], url="https://example.test/")
+    result = asyncio.run(agent.run(Session([page]), "Find the opening hours", url="https://example.test/"))
+    assert result["status"] == "blocked"
+
+
+def test_a_failing_answer_check_keeps_the_run_blocked(monkeypatch):
+    async def answered(goal, start_url, page, history):
+        raise RuntimeError("HTTP 401")
+    monkeypatch.setattr(agent, "choose", blocked_model())
+    monkeypatch.setattr(agent, "answered", answered)
+    result = asyncio.run(agent.run(Session([state("x", [], url="https://example.test/")]), "Read it",
+                                   url="https://example.test/"))
+    assert result["status"] == "blocked"
+
+
+def test_the_answer_check_needs_a_text_model_and_reads_its_reply(monkeypatch):
+    from clearcote_jet import model
+    for k in ("TEXT_MODEL_API_KEY", "TEXT_MODEL_BASE_URL", "TEXT_MODEL"):
+        monkeypatch.delenv(k, raising=False)
+    page = {"url": "https://example.test/", "title": "Example Domain", "text": "# Example Domain"}
+    assert asyncio.run(model.answered("Read the heading", "https://example.test/", page, [])) == (None, None)
+    monkeypatch.setenv("TEXT_MODEL_API_KEY", "k")
+    monkeypatch.setenv("TEXT_MODEL_BASE_URL", "https://llm.test/v1")
+    monkeypatch.setenv("TEXT_MODEL", "m")
+    replies = iter(['{"answered": true, "evidence": "Example Domain"}', '{"answered": false, "evidence": null}',
+                    '{"answered": true, "evidence": ""}', "not json"])
+    sent = []
+
+    async def post_json(url, key, body, headers=None):
+        sent.append((url, body["model"]))
+        return {"choices": [{"message": {"content": next(replies)}}], "usage": {"prompt_tokens": 9}}
+    monkeypatch.setattr(model, "post_json", post_json)
+    results = [asyncio.run(model.answered("Read the heading", "https://example.test/", page, []))[0] for _ in range(4)]
+    assert results == ["Example Domain", None, None, None]  # only a yes with a quote counts
+    assert sent[0] == ("https://llm.test/v1/chat/completions", "m")

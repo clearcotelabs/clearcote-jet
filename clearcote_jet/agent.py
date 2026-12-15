@@ -8,7 +8,7 @@ from playwright.async_api import Error as PlaywrightError
 
 from .browser import BrowserClosed, StalePage
 from .describe import Quote, Said, best_list, end_lines, irreversible, plain, same_control, target_info
-from .model import (MAX_RANKED_BLOCKS, NeedsInput, add_usage, choose, estimate_usd, field_context, field_text,
+from .model import (MAX_RANKED_BLOCKS, NeedsInput, add_usage, answered, choose, estimate_usd, field_context, field_text,
                     page_view, rank_blocks, resolve, resolve_redirects, screen_anchor, split_chunks)
 from .questions import MAX_SCROLL_STREAK, MAX_STEPS, MENU_SCROLL_STREAK
 from .shortcut import find_shortcut
@@ -445,6 +445,21 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
         # no answer to rank, so it returns what was on screen without a ranking request.
         start = screen_anchor(chunks, state["text"])
         window = chunks[start:start + MAX_RANKED_BLOCKS]
+        if status == "blocked":
+            # Nothing left to do is not the same as stuck: a goal that only asks to read something is BLOCKED by the
+            # decision model once the answer is on screen. The text model checks the page against the goal.
+            shown = {"url": state["url"], "title": state.get("title") or "",
+                     "text": "\n\n".join(window) or state["text"]}
+            try:
+                evidence, info = await answered(goal, start_url, shown, history)
+            except Exception:  # noqa: BLE001 - the check is a bonus: a failed request keeps the run blocked
+                evidence, info = None, None
+            if info:
+                text_calls += 1
+                timing["value_ms"] += info["latency_ms"]
+                add_usage(text_usage, info.get("usage"))
+            if evidence:
+                status, detail = "done", Said("the page shows what the goal asks for: ", Quote(evidence))
         if status == "done":
             scores, rank_usage = await rank_blocks(goal, window)
             add_usage(decide_usage, rank_usage)

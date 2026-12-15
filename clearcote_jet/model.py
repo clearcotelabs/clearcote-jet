@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlparse
 
 import httpx
 
-from .questions import ELEMENT_FORMAT, GOAL_FIND, GOAL_VALUE, NEXT_ACTION, PLACEHOLDERS, TARGET, TEXT_VALUE
+from .questions import ANSWERED, ELEMENT_FORMAT, GOAL_FIND, GOAL_VALUE, NEXT_ACTION, PLACEHOLDERS, TARGET, TEXT_VALUE
 from .slots import SLOT, redact
 
 CLIENT = httpx.AsyncClient(timeout=60)
@@ -352,6 +352,39 @@ async def field_text(context):
     # A separate provider with its own bill, so its tokens are reported but never priced here.
     return value, {"model": model, "latency_ms": round((time.perf_counter() - started) * 1000),
                    "usage": result.get("usage", {}), "billed": False}
+
+
+async def answered(goal, start_url, page, history):
+    """Whether a run about to end BLOCKED has in fact done its goal: (evidence quote, info), or (None, info) when not,
+    or (None, None) without a text model (TEXT_MODEL_*: one small request, only on a run that would end blocked).
+    `page` is {"url", "title", "text"}: the markdown around the final screen."""
+    key = os.environ.get("TEXT_MODEL_API_KEY")
+    base = (os.environ.get("TEXT_MODEL_BASE_URL") or "").rstrip("/")
+    model = os.environ.get("TEXT_MODEL")
+    if not key or not base or not model:
+        return None, None
+    context = {"goal": goal, "start_url": start_url, "page": {**page, "text": page["text"][:6000]},
+               "steps": [{"action": h.get("action"), "url": h.get("url"), "led_to": h.get("led_to")}
+                         for h in history[-8:]]}
+    body = {
+        "model": model,
+        "max_tokens": 512,
+        "response_format": {"type": "json_object"},
+        "messages": [{"role": "system", "content": ANSWERED}, {"role": "user", "content": json.dumps(context)}],
+    }
+    headers = json.loads(os.environ.get("TEXT_MODEL_HEADERS") or "{}")
+    started = time.perf_counter()
+    result = await post_json(base + "/chat/completions", key, body, headers)
+    info = {"model": model, "latency_ms": round((time.perf_counter() - started) * 1000),
+            "usage": result.get("usage", {})}
+    try:
+        output = json.loads(result["choices"][0]["message"]["content"])
+        yes, evidence = output["answered"], output.get("evidence")
+    except (ValueError, KeyError, TypeError, IndexError):
+        return None, info  # an answer that cannot be read keeps the run blocked
+    if yes is not True or not isinstance(evidence, str) or not evidence.strip():
+        return None, info
+    return evidence.strip()[:200], info
 
 
 def split_chunks(markdown, limit=1500):
