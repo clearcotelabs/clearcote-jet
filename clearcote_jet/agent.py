@@ -139,6 +139,27 @@ def _page_of(url):
     return (url or "").split("#", 1)[0]
 
 
+def anchored(goal, start_url, url):
+    """The goal as the decision model sees it on `url`. A goal is written about the page the run starts on: once the run
+    has left that page, "the link on this page" read on the new page sends it clicking on and on (2026-12-15: "click
+    the link on this page and tell me the title" walked example.com → iana.org → About → Homepage → About until its
+    budget). Away from the start page the goal says which page "this page" is."""
+    if not start_url or _page_of(url) == _page_of(start_url):
+        return goal
+    return (f"{goal}\n(This goal was written on the start page {start_url}: \"this page\", \"here\" and the like in it "
+            "mean that page, not the page shown now.)")
+
+
+def _retraces(action, state, history):
+    """A click taken from this page before that led to another page, and the run is back here: taking it again walks
+    a circle (the rules forbid following a path twice; the model did anyway, 2026-12-15)."""
+    if action.get("kind") != "click":
+        return False
+    here = _page_of(state["url"])
+    return any(h.get("kind") == "click" and h.get("action") == action.get("label") and _page_of(h.get("url")) == here
+               and _page_of(h.get("led_to")) not in ("", here) for h in history)
+
+
 def stopped(page, status, detail, title="", trace=None, elapsed=0):
     """The result of a task that ended before it began (or was stopped from outside): no answer read."""
     return {"status": status, "detail": detail, "url": page.url, "title": title, "elapsed_ms": elapsed,
@@ -242,11 +263,12 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
     try:
         state = await look()
         first_text = state["text"]
+        start_url = state["url"]
         while True:
             if decisions >= max_steps * 2 or len(history) >= max_steps:
                 status, detail = "budget", f"{len(history)} actions / {decisions} decisions"
                 break
-            decision = await choose(state, goal, history)
+            decision = await choose(state, anchored(goal, start_url, state["url"]), history)
             decisions += 1
             timing["decide_ms"] += decision["latency_ms"]
             add_usage(decide_usage, decision["usage"])
@@ -311,6 +333,14 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                 status = operation.lower()
                 break
             verdict = None
+            if _retraces(action, state, history):
+                # Back on a page, about to take a click that already led away from it: a circle. Decide again without
+                # the clicks that retrace a path; with no other control left, the run is blocked, not out of budget.
+                state = {**state, "actions": [a for a in state["actions"] if not _retraces(a, state, history)]}
+                if any(a.get("kind") in ("click", "fill", "select") for a in state["actions"]):
+                    continue
+                status, detail = "blocked", "The only moves left repeat a path already taken."
+                break
             if _is_useless(action, state, useless):
                 # The same step again, where it changed nothing last time: offer the page without it, once.
                 state = {**state, "actions": [a for a in state["actions"] if a.get("label") != action["label"]

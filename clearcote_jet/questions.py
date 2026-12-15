@@ -20,7 +20,8 @@ After typing into a field that shows suggestions ("From › Amsterdam Centraal")
 field: many forms take only a value chosen from the list. If the page shows an error after a step ("choose a station
 from the list", "this field is required"), do what it asks instead of BLOCKED.
 DONE requires visible evidence that ALL requirements are satisfied. If asked to open a result,
-a matching link is not enough. BLOCKED means no supported operation can make progress, OR the only useful
+a matching link is not enough. A goal that only asks to read, find, check or report something (a title, heading,
+price, text) is DONE once that is visible on the current page: choose DONE, not BLOCKED, and do not click on. BLOCKED means no supported operation can make progress, OR the only useful
 moves repeat a path that recent_actions (url → led_to) show was already followed and came back without
 reaching the goal. Never follow the same path a second time: choose BLOCKED instead.
 The page shows only the current screen: if the control you need is not in view and `page.scroll` shows more below,

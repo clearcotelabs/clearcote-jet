@@ -373,3 +373,67 @@ def test_dialog_cancel_is_not_irreversible_and_ok_carries_the_message():
     acts = dialog_state(page_with(Dialog("confirm", "Delete the address 'Office'?")))["actions"]
     ok, cancel = acts[0], acts[1]
     assert irreversible(ok) and not irreversible(cancel)
+
+
+# --- 2026-12-15: a goal about "this page" walked on from page to page until its budget ------------------------------
+
+def link(i, label):
+    return {"id": f"e{i}", "node": i, "kind": "click", "role": "link", "label": label}
+
+
+def model_that(want, goals=None):
+    """A decision model that clicks the first label of `want` offered, and is DONE when none is."""
+    async def choose(state, goal, history):
+        if goals is not None:
+            goals.append(goal)
+        labels = [a["label"] for a in state["actions"]]
+        pick = next((w for w in want if w in labels), None)
+        if pick is None:
+            return {"action": {"kind": "done", "label": "DONE"}, "operation": "DONE", "probability": 1,
+                    "confidence": 1, "alternatives": [], "usage": {}, "latency_ms": 1}
+        action = next(a for a in state["actions"] if a["label"] == pick)
+        return {"action": action, "operation": "CLICK", "probability": 1, "confidence": 1, "alternatives": [],
+                "usage": {}, "latency_ms": 1}
+    return choose
+
+
+def test_the_goal_says_which_page_it_was_written_on_once_the_run_left_it(monkeypatch):
+    start = state("Example Domain", [link(1, "Learn more")], url="https://example.test/")
+    opened = state("Example Domains", [], url="https://iana.test/help")
+    goals = []
+    monkeypatch.setattr(agent, "choose", model_that(["Learn more"], goals))
+    goal = "Click the link on this page and tell me the title of the page it opens."
+    asyncio.run(agent.run(Session([start, opened]), goal, url="https://example.test/"))
+    assert goals[0] == goal  # on the start page the goal is sent as written
+    assert goals[1].startswith(goal) and "https://example.test/" in goals[1] and '"this page"' in goals[1]
+    assert agent.anchored(goal, "https://example.test/", "https://example.test/#top") == goal  # same page
+
+
+def test_a_click_that_retraces_a_path_is_not_taken_again(monkeypatch):
+    home = lambda: state("IANA", [link(1, "Learn more."), link(2, "Contact")], url="https://iana.test/")  # noqa: E731
+    about = state("About us", [link(3, "Homepage")], url="https://iana.test/about")
+    contact = state("Contact us", [], url="https://iana.test/contact")
+    monkeypatch.setattr(agent, "choose", model_that(["Learn more.", "Homepage", "Contact"]))
+    session = Session([home(), about, home(), contact])
+    result = asyncio.run(agent.run(session, "Find the contact page", url="https://iana.test/"))
+    # Back home, "Learn more." would walk the same circle again: refused, so the model picks Contact.
+    assert [a[1] for a in session.acted] == ["Learn more.", "Homepage", "Contact"]
+    assert result["status"] == "done"
+
+
+def test_a_run_whose_only_moves_retrace_a_path_is_blocked_not_out_of_budget(monkeypatch):
+    home = lambda: state("IANA", [link(1, "Learn more.")], url="https://iana.test/")  # noqa: E731
+    about = state("About us", [link(3, "Homepage")], url="https://iana.test/about")
+    monkeypatch.setattr(agent, "choose", model_that(["Learn more.", "Homepage"]))
+    session = Session([home(), about, home()])
+    result = asyncio.run(agent.run(session, "Find the opening hours", url="https://iana.test/"))
+    assert [a[1] for a in session.acted] == ["Learn more.", "Homepage"]
+    assert result["status"] == "blocked" and "repeat a path" in str(result["detail"])
+
+
+def test_clicking_the_same_control_again_on_one_page_is_no_circle():
+    # "Click Add three times": the clicks stay on their page, so none of them led away from it.
+    add = {"kind": "click", "label": "Add"}
+    page = {"url": "https://x.test/cart"}
+    history = [{"kind": "click", "action": "Add", "url": "https://x.test/cart", "led_to": "https://x.test/cart"}]
+    assert not agent._retraces(add, page, history)

@@ -165,7 +165,8 @@ async def choose(page, goal, history):
     operations = {key: labels[key] for key in targets}
     operations.update({key: value["label"] for key, value in controls.items()})
     operations.update(
-        DONE="Every requirement is visibly satisfied.",
+        DONE="Every requirement is visibly satisfied (a goal that only asks to read or report something: it is "
+             "visible on the current page).",
         BLOCKED="No supported operation can progress, or the only moves left repeat a path already tried "
                 "without success (see recent_actions url → led_to).",
     )
