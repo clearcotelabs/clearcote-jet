@@ -503,3 +503,25 @@ def test_the_answer_check_needs_a_text_model_and_reads_its_reply(monkeypatch):
     results = [asyncio.run(model.answered("Read the heading", "https://example.test/", page, []))[0] for _ in range(4)]
     assert results == ["Example Domain", None, None, None]  # only a yes with a quote counts
     assert sent[0] == ("https://llm.test/v1/chat/completions", "m")
+
+
+def test_a_run_that_took_steps_is_not_checked(monkeypatch):
+    asked = []
+
+    async def answered(goal, start_url, page, history):
+        asked.append(goal)
+        return "About IANA", {"model": "m", "latency_ms": 1, "usage": {}}
+    monkeypatch.setattr(agent, "answered", answered)
+    start = state("Example Domain", [link(1, "Learn more")], url="https://example.test/")
+    opened = state("About us", [], url="https://iana.test/about")
+    answers = iter([("CLICK", "Learn more"), ("BLOCKED", None)])
+
+    async def choose(state, goal, history):
+        op, label = next(answers)
+        action = next((a for a in state["actions"] if a["label"] == label), {"kind": op.lower(), "label": op})
+        return {"action": action, "operation": op, "probability": 1, "confidence": 1, "alternatives": [],
+                "usage": {}, "latency_ms": 1}
+    monkeypatch.setattr(agent, "choose", choose)
+    session = Session([start, opened])
+    result = asyncio.run(agent.run(session, "Read the heading of the page the link opens", url="https://example.test/"))
+    assert result["status"] == "blocked" and asked == []

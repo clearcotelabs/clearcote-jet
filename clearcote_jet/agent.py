@@ -445,9 +445,11 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
         # no answer to rank, so it returns what was on screen without a ranking request.
         start = screen_anchor(chunks, state["text"])
         window = chunks[start:start + MAX_RANKED_BLOCKS]
-        if status == "blocked":
+        if status == "blocked" and not history:
             # Nothing left to do is not the same as stuck: a goal that only asks to read something is BLOCKED by the
-            # decision model once the answer is on screen. The text model checks the page against the goal.
+            # decision model once the answer is on screen. The text model checks the page against the goal. Only a
+            # run that took no step: after a walk across pages it judged the wrong page as the answer (w03,
+            # 2026-12-15: "the heading of the page it opens" answered from the About page two clicks later).
             shown = {"url": state["url"], "title": state.get("title") or "",
                      "text": "\n\n".join(window) or state["text"]}
             try:
