@@ -17,6 +17,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from clearcote.async_api import launch_persistent_context
+from .dates import field_value
 from .model import NeedsInput
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import async_playwright
@@ -585,6 +586,9 @@ class Session:
         if kind == "fill" and action.get("role") == "slider":
             await self._set_range(page, node, text, frame, action.get("label"))
             return
+        if kind == "fill" and action.get("role") == "datefield":
+            await self._set_date(page, node, text, action["date"], frame, action.get("label"))
+            return
         await self._press(page, node, kind, frame)
         if kind == "fill":
             if self.humanize:
@@ -622,6 +626,22 @@ class Session:
             await page.keyboard.press("ArrowRight")
             if self.humanize:
                 await asyncio.sleep(random.uniform(0.02, 0.06))
+
+    async def _set_date(self, page, node, text, kind, frame=None, label=None):
+        """Fill a native date or time field: click it, then set what `text` says ("14 February 2027") in the field's
+        own format. Its parts are typed in an order that depends on the browser's language, so they are not typed."""
+        language = await self._eval(page, "navigator.language", frame) or ""
+        value = field_value(kind, text, month_first=language in ("en-US", "en"))
+        if not value:
+            raise NeedsInput(label or kind)
+        await self._press(page, node, "fill", frame)
+        if self.humanize:
+            await asyncio.sleep(random.uniform(0.2, 0.5))
+        held = await self._eval(page, f"window.__ca?.setDate({node}, {json.dumps(value)})", frame)
+        if held is None:
+            raise StalePage("The date field is gone or closed. Observe again.")
+        if not held:
+            raise NeedsInput(label or kind)
 
     async def _hits(self, page, node, x, y, frame=None):
         """Does the tab point (x, y) land on the node: inside its frame, and on that frame through every enclosing one?"""

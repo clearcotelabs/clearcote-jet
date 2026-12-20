@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, urlparse
 
 import httpx
 
+from .dates import FORMATS
 from .questions import ANSWERED, ELEMENT_FORMAT, GOAL_FIND, GOAL_VALUE, NEXT_ACTION, PLACEHOLDERS, TARGET, TEXT_VALUE
 from .slots import SLOT, redact
 
@@ -236,6 +237,8 @@ def field_context(goal, action, page, history):
     field = {k: action.get(k) for k in ("label", "role", "value")}
     if action.get("kind") == "find":
         field["purpose"] = "words to look for on this page, not text to type"
+    if action.get("date") in FORMATS:
+        field["format"] = FORMATS[action["date"]]
     context = {
         "goal": goal,
         "field": field,
@@ -376,11 +379,12 @@ async def answered(goal, start_url, page, history):
     if not key or not base or not model:
         return None, None
     context = {"goal": goal, "start_url": start_url, "page": {**page, "text": readable(page["text"])[:6000]},
-               "steps": [{"action": h.get("action"), "url": h.get("url"), "led_to": h.get("led_to")}
-                         for h in history[-8:]]}
+               "steps": [{"n": n, "action": h.get("action"), "url": h.get("url"), "led_to": h.get("led_to"),
+                          **({"text": h["text"]} if h.get("text") else {})}
+                         for n, h in enumerate(history, 1)][-20:]}
     body = {
         "model": model,
-        "max_tokens": 512,
+        "max_tokens": 1024,
         "temperature": 0,
         "response_format": {"type": "json_object"},
         "messages": [{"role": "system", "content": ANSWERED}, {"role": "user", "content": json.dumps(context)}],
@@ -392,12 +396,38 @@ async def answered(goal, start_url, page, history):
             "usage": result.get("usage", {})}
     try:
         output = json.loads(result["choices"][0]["message"]["content"])
-        yes, evidence = output["answered"], output.get("evidence")
-    except (ValueError, KeyError, TypeError, IndexError):
-        return None, info  # an answer that cannot be read keeps the run blocked
-    if yes is not True or not isinstance(evidence, str) or not evidence.strip():
-        return None, info
-    return evidence.strip()[:200], info
+        evidence = goal_evidence(output["parts"], {s["n"]: s["led_to"] for s in context["steps"]}, page)
+    except (ValueError, KeyError, TypeError, IndexError, AttributeError):
+        return None, info  # an answer that cannot be read keeps the run going, or blocked
+    return evidence, info
+
+
+def goal_evidence(parts, taken, page):
+    """What shows that the goal is done, from the answer check's list of its parts; None when a part is open.
+    taken: {step number: the url it led to}.
+
+    The model only says what each step took and what the page reads; the verdict is worked out here. Asked for the verdict
+    itself, it called "search for X, then open the article about Y" done on X's article, which mentions Y (3 of 3 runs,
+    2026-12-20)."""
+    plain_text = lambda s: " ".join(re.sub(r"[*_`#>]", "", s).lower().split())  # noqa: E731
+    shown, quotes = plain_text(f"{page['title']}\n{readable(page['text'])}"), []
+    here = lambda n: (taken.get(n) or "").split("#")[0] == page["url"].split("#")[0]  # noqa: E731
+    for part in parts:
+        if part["kind"] == "read":
+            quote = part["quote"]
+            if not isinstance(quote, str) or not quote.strip() or plain_text(quote) not in shown:
+                return None
+            if (n := part.get("of_step")) is not None and not here(n):
+                return None  # later steps went on to another page than the one to read
+            quotes.append(quote.strip())
+        elif part["same"] is not True or type(part["step"]) is not int or part["step"] not in taken:
+            return None
+    if not parts:
+        return None
+    done = [part["step"] for part in parts if part["kind"] != "read"]
+    if not quotes and not here(max(done)):
+        return None  # nothing to read, and later steps went on from where the goal led to
+    return (quotes[-1] if quotes else page["title"] or page["url"])[:200]
 
 
 def split_chunks(markdown, limit=1500):

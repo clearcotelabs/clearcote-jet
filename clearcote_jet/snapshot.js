@@ -27,8 +27,31 @@
     return cache.secret.has(e);
   };
   const formValue = e => secret(e) ? e.value.length>0 : e.value??null;
-  const visible = e => !e.closest('[aria-hidden="true"],[inert]') &&
-    e.checkVisibility({checkOpacity:true,checkVisibilityCSS:true});
+  const shows = e => e.checkVisibility({checkOpacity:true,checkVisibilityCSS:true});
+  // A radio or checkbox the site draws itself: the native input is transparent, clipped to a pixel or not rendered,
+  // and its label (with the drawn circle or box) is what a person sees and clicks (GOV.UK's forms, Bootstrap's
+  // switches, Wikipedia's language button). That label, or null for a control that shows by itself or not at all.
+  const drawnBy = e => {
+    if (e.tagName!=='INPUT' || !['checkbox','radio'].includes(e.type)) return null;
+    const r=e.getBoundingClientRect();
+    if (shows(e) && r.width>4 && r.height>4) return null;
+    return [...(e.labels||[])].find(l=>{
+      const b=l.getBoundingClientRect();
+      // aria-hidden on the label itself only keeps a screen reader from reading it twice (Wikipedia's menu buttons).
+      return shows(l) && b.width>4 && b.height>4 && !l.closest('[inert]') &&
+        !l.parentElement?.closest('[aria-hidden="true"]');
+    }) || null;
+  };
+  const visible = e => !e.closest('[aria-hidden="true"],[inert]') && (shows(e) || !!drawnBy(e));
+  // Where a control is pressed: itself, or the label that stands for it. Not a link or button inside that label
+  // ("I accept the <a>terms</a>"): pressing those does something else.
+  const face = e => drawnBy(e) || e;
+  const lands = (e,at) => {
+    if (!at) return false;
+    if (e.contains(at)) return true;
+    const label=drawnBy(e);
+    return !!label && label.contains(at) && !at.closest('a[href],button,select,textarea,input');
+  };
   // Labels that name this field. Two labels pointing at one field (a copy-paste slip: for="username" twice) name
   // two fields: this one takes the last label before it, the other label is for the field after it.
   const ownLabels = e => {
@@ -69,6 +92,7 @@
     'option','gridcell','combobox','textbox','searchbox','spinbutton'];
   const selector='a[href],button,input,textarea,select,summary,[contenteditable="true"],'+
     roles.map(role=>'[role="'+role+'"]').join(',');
+  const DATES=['date','time','datetime-local','month']; // native pickers: typed into, see setDate
   const clickable=new WeakSet(); // elements with no role that look clickable (see below): buttons to the model
   const role = e => {
     const explicit=e.getAttribute('role');
@@ -85,6 +109,7 @@
       if (e.type==='number') return 'spinbutton';
       if (e.type==='range') return 'slider';
       if (['text','email','url','tel','password',''].includes(e.type)) return 'textbox';
+      if (DATES.includes(e.type)) return 'datefield';
     }
     return null;
   };
@@ -103,17 +128,20 @@
   cache.box=(id,kind)=>{
     const e=cache.nodes.get(id);
     if (!e?.isConnected || e.matches(':disabled') || e.closest('[aria-disabled="true"],[inert]') ||
-        !e.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})) return null;
+        !(shows(e) || drawnBy(e))) return null;
     if (kind==='fill' && (e.readOnly || e.getAttribute('aria-readonly')==='true')) return null;
-    const r=e.getBoundingClientRect(), x=r.x+r.width/2, y=r.y+r.height/2;
+    const b=face(e).getBoundingClientRect();
+    // A date field's right end is its calendar icon, which opens a picker outside the page: keep off it.
+    const r={x:b.x,y:b.y,width:DATES.includes(e.type) ? b.width*0.6 : b.width,height:b.height};
+    const x=r.x+r.width/2, y=r.y+r.height/2;
     if (!r.width || !r.height || x<0 || y<0 || x>=innerWidth || y>=innerHeight) return null;
-    if (!e.contains(deepPoint(x,y))) return null;
+    if (!lands(e,deepPoint(x,y))) return null;
     const input=['INPUT','TEXTAREA'].includes(e.tagName) || e.isContentEditable;
     return {x:r.x,y:r.y,width:r.width,height:r.height,input};
   };
   cache.hit=(id,x,y)=>{
     const e=cache.nodes.get(id);
-    return !!e?.isConnected && e.contains(deepPoint(x,y));
+    return !!e?.isConnected && lands(e,deepPoint(x,y));
   };
   cache.select=(id,value)=>{
     const e=cache.nodes.get(id);
@@ -193,7 +221,7 @@
   cache.centerDelta=id=>{
     const e=cache.nodes.get(id);
     if (!e?.isConnected) return null;
-    const r=e.getBoundingClientRect();
+    const r=face(e).getBoundingClientRect();
     return Math.round(r.y+r.height/2-innerHeight/2);
   };
   cache.rangePlan=id=>{
@@ -210,6 +238,16 @@
     e.dispatchEvent(new Event('input',{bubbles:true}));
     e.dispatchEvent(new Event('change',{bubbles:true}));
     return true;
+  };
+  // A date or time field takes its own format whatever order it shows its parts in, so it is set the way its picker
+  // sets it: the value, then the input and change events. The value it then holds ('' when it refuses it).
+  cache.setDate=(id,v)=>{
+    const e=cache.nodes.get(id);
+    if (!e?.isConnected || !DATES.includes(e.type) || e.readOnly || e.matches(':disabled')) return null;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,v);
+    e.dispatchEvent(new Event('input',{bubbles:true}));
+    e.dispatchEvent(new Event('change',{bubbles:true}));
+    return e.value;
   };
   cache.scrolled=pid=>{ const p=cache.nodes.get(pid); return p?.isConnected ? [p.scrollLeft,p.scrollTop] : null; };
   // Links inside closed menus (navigation dropdowns, menu panels, collapsed <details>) are hidden, so they are never
@@ -344,7 +382,7 @@
   const picked=[];
   for (const e of deepAll(selector)) {
     if (!safe(e) || !visible(e) || e.matches(':disabled') || e.closest('[aria-disabled="true"]')) continue;
-    const r=e.getBoundingClientRect(), x=r.x+r.width/2, y=r.y+r.height/2, rname=role(e);
+    const r=face(e).getBoundingClientRect(), x=r.x+r.width/2, y=r.y+r.height/2, rname=role(e);
     if (!rname || r.width<=0 || r.height<=0) continue;
     if (rname==='gridcell' && e.querySelector('button,[role="button"]')) continue;
     if (['option','menuitem','menuitemradio'].includes(rname) && (x<0 || y<0 || x>=innerWidth || y>=innerHeight ||
@@ -369,7 +407,7 @@
     // by a strip pinned to the edge of the screen (a sticky header, a cookie or ad bar), it is: a person scrolls it
     // clear, and act() does too (`covered`).
     let covered=false;
-    if (!e.contains(deepPoint(x,y))) {
+    if (!lands(e,deepPoint(x,y))) {
       if (!pinnedStrip(deepPoint(x,y), e)) continue;
       covered=true;
     }
@@ -411,6 +449,7 @@
   for (const e of deepAll('[tabindex]:not([tabindex="-1"]),div,li,span,[data-value]').reverse()) {
     if (++scanned>4000 || picked.length>400) break;
     if (offered.has(e) || e.closest(selector) || e.querySelector(selector)) continue;
+    if (offered.has(e.closest('label')?.control)) continue; // the drawn part of a radio or checkbox offered above
     if (getComputedStyle(e).cursor!=='pointer' || !visible(e)) continue;
     const parent=e.parentElement;
     if (parent && getComputedStyle(parent).cursor==='pointer') continue;
@@ -441,7 +480,7 @@
         c.label=(c.beside+' '+c.label).slice(0,200);
   }
   for (const {e,rname,label,covered,panel} of picked) {
-    const base={node:identity(e),role:rname,label,...(covered ? {covered:true} : {}),
+    const base={node:identity(e),role:rname,label,...(rname==='datefield' ? {date:e.type} : {}),...(covered ? {covered:true} : {}),
       ...(panel ? {panel:identity(panel)} : {})};
     for (const key of ['checked','selected','expanded']) {
       const value=e.getAttribute('aria-'+key);
@@ -456,12 +495,13 @@
           current_value:[...e.selectedOptions].map(o=>o.label).join(', '),label:base.label+' → '+o.label});
     } else {
       const editable=!e.readOnly && e.getAttribute('aria-readonly')!=='true' &&
-        (['textbox','searchbox','spinbutton','slider'].includes(rname) ||
+        (['textbox','searchbox','spinbutton','slider','datefield'].includes(rname) ||
           (rname==='combobox' && ['INPUT','TEXTAREA'].includes(e.tagName)));
       const value=isSecret ? '' : 'value' in e ? String(e.value) :
         e.isContentEditable || rname==='combobox' ? e.innerText.trim() : '';
       actions.push({...base,kind:editable?'fill':'click',value});
-      if (editable) actions.push({...base,kind:'click',value,label:'Open '+base.label});
+      // Not for a date field: what a click there opens is the browser's own picker, which is not part of the page.
+      if (editable && rname!=='datefield') actions.push({...base,kind:'click',value,label:'Open '+base.label});
     }
   }
   // The rows an old-style autocomplete opens under the field being typed into: plain elements with no role, no href
