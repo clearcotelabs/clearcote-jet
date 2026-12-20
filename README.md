@@ -345,7 +345,9 @@ Put them in `.env` (see `.env.example`) or the environment:
 ## How it works
 
 1. **Look.** Jet lists the controls a person could use right now: visible, enabled, not hidden behind a pop-up,
-   including those inside embedded frames (iframes), same-site or cross-site. Password fields can be filled
+   including those inside embedded frames (iframes), same-site or cross-site. A radio button or checkbox the site draws
+   itself over a hidden one is listed too, and clicked on its label. Date and time fields take a date as the goal writes
+   it ("14 February 2027", "7:30 pm"). Password fields can be filled
    but are never read: Jet only sees whether one is empty, never what it holds. When it gets stuck on a page (the
    model finds no way forward there, or it has scrolled three times in a row), it also lists the links inside the
    page's closed menus: navigation dropdowns, menu panels and collapsed sections, each named by its menu
@@ -385,6 +387,9 @@ Put them in `.env` (see `.env.example`) or the environment:
 - Links inside closed menus, and controls scrolled away inside a scroll box, are offered only once a run is stuck on
   a page, and one level deep: a submenu inside a menu is not opened, nor a box scrolled away inside another box.
 - `done` is the model's judgement. Check what matters.
+- Week and colour fields are not filled. A date with only numbers that reads two ways (03/04/2027) is read in the order
+  of the browser's language: month first in US English, day first elsewhere.
+- Comparing items across a list ("the cheapest") is unreliable when the list does not fit on one screen.
 - Jet only types words that appear in your goal (unless you configure a text model), so write the values into it.
 
 Built for privacy, testing, research and lawful automation.

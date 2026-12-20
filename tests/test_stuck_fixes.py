@@ -3,6 +3,7 @@ run past five words, keys named in the goal, Enter offered after typing, a BLOCK
 same useless step not repeated, and a page dialog shown and answered."""
 
 import asyncio
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -483,6 +484,40 @@ def test_a_failing_answer_check_keeps_the_run_blocked(monkeypatch):
     assert result["status"] == "blocked"
 
 
+def do(step, same=True):
+    return {"part": "p", "kind": "do", "step": step, "same": same}
+
+
+def read(quote, of_step=None):
+    return {"part": "r", "kind": "read", "quote": quote, "of_step": of_step}
+
+
+@pytest.mark.parametrize("parts,evidence", [
+    ([do(1), do(2)], "Eiffel Tower"),  # nothing to read: the title of the page the last part led to
+    ([do(1), do(2, same=False)], None),  # it opened something else than the goal names
+    ([do(1), do(None)], None), ([do(1), do(3)], None), ([do(True)], None), ([do("1")], None),  # no such step
+    ([do(1)], None),  # step 2 went on to another page
+    ([do(1), read("Gustave  Eiffel")], "Gustave  Eiffel"), ([read("**named** after")], "**named** after"),
+    ([read("Stephen Sauvestre")], None), ([read(None)], None),  # a quote the page does not have
+    ([do(1), read("Gustave Eiffel", of_step=2)], "Gustave Eiffel"),
+    ([do(1), read("Gustave Eiffel", of_step=1)], None),  # the page to read was the one step 1 opened
+    ([], None), ([{"part": "p"}], None), (None, None)])
+def test_the_goal_is_done_only_when_every_part_of_it_checks_out(monkeypatch, parts, evidence):
+    from clearcote_jet import model
+    for k, v in (("TEXT_MODEL_API_KEY", "k"), ("TEXT_MODEL_BASE_URL", "https://llm.test/v1"), ("TEXT_MODEL", "m")):
+        monkeypatch.setenv(k, v)
+
+    async def post_json(url, key, body, headers=None):
+        sent = json.loads(body["messages"][1]["content"])["steps"]
+        assert [s["n"] for s in sent] == [1, 2] and sent[0]["text"] == "Eiffel Tower"
+        return {"choices": [{"message": {"content": json.dumps({"parts": parts})}}], "usage": {}}
+    monkeypatch.setattr(model, "post_json", post_json)
+    history = [{"action": "Search", "text": "Eiffel Tower", "url": "u", "led_to": "u"},
+               {"action": "Eiffel Tower", "text": None, "url": "u", "led_to": "v#top"}]
+    page = {"url": "v", "title": "Eiffel Tower", "text": "Named after the engineer *Gustave Eiffel*"}
+    assert asyncio.run(model.answered("Search, then open the engineer", "u", page, history))[0] == evidence
+
+
 def test_the_answer_check_needs_a_text_model_and_reads_its_reply(monkeypatch):
     from clearcote_jet import model
     for k in ("TEXT_MODEL_API_KEY", "TEXT_MODEL_BASE_URL", "TEXT_MODEL"):
@@ -492,16 +527,17 @@ def test_the_answer_check_needs_a_text_model_and_reads_its_reply(monkeypatch):
     monkeypatch.setenv("TEXT_MODEL_API_KEY", "k")
     monkeypatch.setenv("TEXT_MODEL_BASE_URL", "https://llm.test/v1")
     monkeypatch.setenv("TEXT_MODEL", "m")
-    replies = iter(['{"answered": true, "evidence": "Example Domain"}', '{"answered": false, "evidence": null}',
-                    '{"answered": true, "evidence": ""}', "not json"])
+    replies = iter(['{"parts": [{"kind": "read", "quote": "Example Domain"}]}',
+                    '{"parts": [{"kind": "read", "quote": null}]}', '{"parts": [{"kind": "read", "quote": ""}]}',
+                    "not json", '{"answered": true, "evidence": "Example Domain"}'])
     sent = []
 
     async def post_json(url, key, body, headers=None):
         sent.append((url, body["model"]))
         return {"choices": [{"message": {"content": next(replies)}}], "usage": {"prompt_tokens": 9}}
     monkeypatch.setattr(model, "post_json", post_json)
-    results = [asyncio.run(model.answered("Read the heading", "https://example.test/", page, []))[0] for _ in range(4)]
-    assert results == ["Example Domain", None, None, None]  # only a yes with a quote counts
+    results = [asyncio.run(model.answered("Read the heading", "https://example.test/", page, []))[0] for _ in range(5)]
+    assert results == ["Example Domain", None, None, None, None]  # only a quote from the page counts
     assert sent[0] == ("https://llm.test/v1/chat/completions", "m")
 
 
