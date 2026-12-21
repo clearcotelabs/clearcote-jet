@@ -17,6 +17,11 @@ from .slots import SECRETS, MissingValue, Values, each_string, slots, token
 TOP_BLOCKS = 8
 # Before a run ends as blocked, the page gets this long to change (results loading, a control turning on).
 BLOCKED_WAIT_SECONDS = 6
+# After a click that may send a form (a button, or Enter) left the run on the same page, a BLOCKED there waits up to
+# this long from that click for the page to move on. A sign-in posts, waits for the server and only then redirects:
+# on www.clearcotelabs.com (2026-12-21) that took longer than BLOCKED_WAIT_SECONDS, the run ended blocked on the login
+# page and the dashboard opened a few seconds later.
+SUBMIT_WAIT_SECONDS = 30
 # A BLOCKED becomes the model's best untried click when clicking had at least this much of its weight (P(CLICK) times
 # the target's probability): a real candidate, not noise.
 FALLBACK_MIN = 0.02
@@ -122,6 +127,14 @@ def _feed_grows(history, state):
     if streak >= MAX_SCROLL_STREAK - 1:
         return None
     return next((a for a in state["actions"] if a.get("id") == "scroll_down"), None)
+
+
+def _submits(action):
+    """A step that may send a form and wait for the server: a click on a button (not a page dialog's), or Enter."""
+    if action.get("dialog"):
+        return False
+    return (action.get("kind") == "click" and action.get("role") == "button") or \
+        (action.get("kind") == "key" and action.get("key") == "Enter")
 
 
 def _tried_here(action, state, history):
@@ -262,6 +275,7 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
     waited_on = set()
     retried_on = set()
     fell_back = set()  # pages where a BLOCKED was already turned into the model's best untried click
+    submitted = None  # (page, ms) of the last step that may have sent a form and left the run on that page
     picked_suggestions = set()  # suggestions chosen because they match what was typed (once each)
     checked_on = set()  # pages the answer check already looked at (before an unsure click)
     # (kind, label, text) of an action that changed nothing, with the URL it was tried on: not done again there.
@@ -295,6 +309,15 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
             timing["decide_ms"] += decision["latency_ms"]
             add_usage(decide_usage, decision["usage"])
             action, operation = decision["action"], decision["operation"]
+            if operation == "BLOCKED" and submitted and submitted[0] == _page_of(state["url"]):
+                # A form was just sent from this page and the server has not answered yet (a sign-in redirects only
+                # then): give it until SUBMIT_WAIT_SECONDS after the click before looking for other ways or giving up.
+                left = SUBMIT_WAIT_SECONDS - (ms() - submitted[1]) / 1000
+                wait = getattr(session, "wait_for_change", None)
+                if wait and left > 0.5 and await wait(page, state, left):
+                    state, verdict = await look(), None
+                    continue
+                submitted = None  # waited it out: the usual BLOCKED handling below
             if operation == "BLOCKED" and _page_of(state["url"]) not in menus_on:
                 # Stuck: before giving up, look inside the page's closed menus and scroll boxes too (the page the goal
                 # needs is often one link away, under a menu such as "Docs"). Once per page, and only if it has any.
@@ -458,6 +481,10 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
             elif history[-1]["page_changed"]:
                 useless.clear()
             history[-1]["led_to"] = new_state["url"]
+            if _page_of(new_state["url"]) != _page_of(state["url"]):
+                submitted = None
+            elif _submits(action):
+                submitted = (_page_of(state["url"]), ms())
             state = new_state
             if on_step and inspect.isawaitable(reported := on_step(history[-1])):
                 await reported

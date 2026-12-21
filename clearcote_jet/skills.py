@@ -29,7 +29,7 @@ from urllib.parse import urlsplit
 
 from playwright.async_api import Error as PlaywrightError
 
-from .agent import ask, needs_values, run
+from .agent import SUBMIT_WAIT_SECONDS, _submits, ask, needs_values, run
 from .browser import StalePage
 from .describe import CONSENT, Quote, Said, irreversible, named, norm, plain, shape, target_info
 from .model import screen_anchor, split_chunks
@@ -165,6 +165,22 @@ def ends_where_learned(end, state):
         return False
     lines = end.get("lines") or []
     return not lines or any(line in state["text"] for line in lines)
+
+
+async def _after_submit(session, page, state, skill):
+    """A replay whose last step sent a form (a sign-in) has not reached the learned end page yet: the server may still
+    be answering. Wait for the page to move on, up to SUBMIT_WAIT_SECONDS, before calling the replay diverged."""
+    end, steps = skill.get("end") or {}, skill.get("steps") or []
+    last = {**steps[-1], "key": str(steps[-1].get("key") or "").capitalize()} if steps else {}
+    wait = getattr(session, "wait_for_change", None)
+    if not wait or skill.get("edited") or not _submits(last):
+        return state
+    deadline = time.monotonic() + SUBMIT_WAIT_SECONDS
+    while not ends_where_learned(end, state) and (left := deadline - time.monotonic()) > 0.5:
+        if not await wait(page, state, left):
+            break
+        state = await session.observe(page)
+    return state
 
 
 def _control(step, state):
@@ -449,6 +465,8 @@ async def _replay(session, skill, recorded, page, on_step, confirm, approve, fil
         walk.state = await session.observe(page)
         status, detail, pending = await walk.steps(skill["steps"], recorded, "")
         state = walk.state
+        if status == "done":
+            state = await _after_submit(session, page, state, skill)
         # it must end where the learned run ended (an edited skill ends where its steps end), and read its list there
         if status == "done":
             if not skill.get("edited") and not ends_where_learned(skill.get("end") or {}, state):
