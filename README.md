@@ -277,13 +277,18 @@ Your assistant gets these tools:
 | Tool | What it does |
 |---|---|
 | `browse(goal, url?, tab_id?, confirm?, reuse?)` | runs a whole task and returns every step, the rows of any list of results, and the page content. A task started from a `url` is learned once and replayed with no model after (`reuse=False` turns that off); `confirm=True` stops before any click that can't be taken back and says which `act` call goes ahead |
-| `snapshot(tab_id?, url?, screenshot?)` | shows a tab exactly as Jet sees it: the numbered element table (`[3] button "Send request"`) and the visible text, optionally with an image |
-| `act(tab_id, op?, target?, instruction?, text?, screenshot?)` | one step by hand: `op` + `target` from the latest snapshot (`CLICK "3"`, `TYPE_TEXT "1"` with `text`, `SELECT "4:2"`, `SCROLL_DOWN`, `FIND_TEXT` with `text`), with no model call; or `instruction` in plain words, one decision |
+| `snapshot(tab_id?, url?, screenshot?, format?)` | shows a tab exactly as Jet sees it: the numbered element table (`[3] button "Send request"`), the tab's file fields (`[f1]`) and the visible text, optionally with an image. `format="json"`: the same view as one JSON object, for a program |
+| `act(tab_id, op?, target?, instruction?, text?, modifiers?, screenshot?)` | one step by hand: `op` + `target` from the latest snapshot (`CLICK "3"`, `TYPE_TEXT "1"` with `text`, `SELECT "4:2"`, `SCROLL_DOWN`, `FIND_TEXT` with `text`, `GO_BACK`, `GO_FORWARD`), with no model call; or `instruction` in plain words, one decision. `modifiers=["ControlOrMeta"]` (or `Shift`, `Alt`...) holds keys during a click |
+| `upload(tab_id, files, field?)` | puts files from the upload folder in a file field: in a frame, behind a site's own "Upload" button, or in the file picker a click opened. A second upload replaces the first; `[]` empties the field |
+| `list_tabs()` | the open tabs, also the ones a site opened |
 | `list_skills()`, `forget_skill(goal, url)` | the tasks it has learned; forget one so it is worked out again |
 | `close_tab(tab_id)` | closes a tab |
 
 When `browse` stops (`blocked`, `needs_input`), the assistant can look with `snapshot`, do a step with `act`, and hand
-back to `browse(goal, tab_id=...)`. `act` returns the new snapshot, so steps chain; if what a step depends on changed
+back to `browse(goal, tab_id=...)`. A tab the site opens during a call (a link with `target=_blank`, a popup, a
+ctrl+click) gets a `tab_id` of its own, and the reply names it (`new tab opened by the page: t4`); tabs you open by hand
+while nothing runs stay yours. A file picker a click opens is caught instead of shown, and the reply says `upload`
+answers it. `act` returns the new snapshot, so steps chain; if what a step depends on changed
 since the snapshot, it does nothing and answers `stale`. Tabs stay open between calls, several tasks can run at once in
 their own tabs (a second call on a busy tab answers `busy`), and the browser shuts itself down after a few idle minutes.
 It also closes, with its temporary files, when the server stops (its input closed, Ctrl+C, Ctrl+Break, SIGTERM or
@@ -297,7 +302,9 @@ read the way the browser reads them (`file:`, `view-source:`, `chrome:` and ever
 and this machine, the local network and cloud metadata addresses are refused: for the url a tool gets and for every
 request the browser then makes (redirects, images, frames, script requests, popups; the browser's own `chrome:` and
 `chrome-extension:` resources, such as its PDF viewer's, pass), unless `CLEARCOTE_JET_ALLOW_PRIVATE_EGRESS=1` (needed
-for local servers). Checking every request turns the browser's HTTP
+for local servers). `upload` takes files only from one folder, `CLEARCOTE_JET_UPLOAD_DIR` (default
+`~/.clearcote-jet/uploads`): a path outside it, also through `..` or a link, is refused, so whatever a page tells an
+assistant, no other file on the machine can be sent to a site. Checking every request turns the browser's HTTP
 cache off. Not covered: WebSocket connections a page script opens, a host name whose address changes between the
 check and the browser's own lookup (DNS rebinding), a redirect in the very first load of a popup, and redirects of
 requests made inside workers or cross-site frames. Every call has a time limit (typing gets extra time per character;
@@ -326,6 +333,7 @@ Put them in `.env` (see `.env.example`) or the environment:
 | `CLEARCOTE_JET_ALLOW_PRIVATE_EGRESS` | off | MCP server: `1` allows urls on this machine or the local network (still `http`/`https` only) |
 | `CLEARCOTE_JET_INLINE_IMAGE_MAX` | `200000` | MCP server: the largest screenshot (bytes) sent as an image; a bigger one is saved to a file |
 | `CLEARCOTE_JET_SCREENSHOTS` | `~/.clearcote-jet/screenshots` | MCP server: where those are saved; the newest 20 are kept |
+| `CLEARCOTE_JET_UPLOAD_DIR` | `~/.clearcote-jet/uploads` | MCP server: the only folder `upload` takes files from |
 | `CLEARCOTE_JET_SKILLS` | `~/.clearcote-jet/skills` | where learned tasks are kept, one JSON file each |
 | `CLEARCOTE_JET_USD_PER_MTOK` | `0.042` | rate used for the cost estimate |
 
@@ -382,8 +390,9 @@ Put them in `.env` (see `.env.example`) or the environment:
 
 - On a long page it jumps to a section the goal names; when the goal names none, it may scroll rather than use a table
   of contents, and stops after 12 scrolls in a row with `blocked`.
-- Links that open a new tab are not followed, and closed shadow roots, canvas apps, file uploads and CAPTCHAs are not
-  handled. Controls inside iframes are; scrolling inside an iframe is not.
+- `browse` does not follow a link into a new tab or upload files by itself: over MCP, the new tab gets an id and
+  `upload` fills file fields. Closed shadow roots, canvas apps and CAPTCHAs are not handled. Controls inside iframes
+  are; scrolling inside an iframe is not.
 - Links inside closed menus, and controls scrolled away inside a scroll box, are offered only once a run is stuck on
   a page, and one level deep: a submenu inside a menu is not opened, nor a box scrolled away inside another box.
 - `done` is the model's judgement. Check what matters.
