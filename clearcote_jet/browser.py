@@ -8,6 +8,7 @@ page's JavaScript globals, so page scripts never see them.
 
 import asyncio
 import base64
+import contextlib
 import json
 import logging
 import random
@@ -201,6 +202,21 @@ class JsonCapture:
         return self.items
 
 
+# The file fields of a document, its open shadow roots included (run in Jet's isolated world).
+FILE_INPUTS_JS = """(() => { const out = [];
+  const walk = root => { for (const e of root.querySelectorAll('*')) {
+    if (e.tagName === 'INPUT' && e.type === 'file') out.push(e);
+    if (e.shadowRoot) walk(e.shadowRoot); } };
+  walk(document); return out; })()"""
+# A file field's name as a person reads it: its label, else what assistive tech or the form would call it.
+FILE_FIELD_JS = """function () { const e = this;
+  const label = [...(e.labels || [])].map(l => l.innerText.trim()).find(Boolean)
+    || e.getAttribute('aria-label') || e.title || e.name || e.id || 'file';
+  return {label: label.replace(/\\s+/g, ' ').slice(0, 80), files: [...e.files].map(f => f.name),
+          accept: e.accept || null, multiple: e.multiple, disabled: e.disabled, frame: location.href};
+}"""
+
+
 def aim_point(box):
     """Where a person would click: near the middle of a button, in the left part of a text field.
 
@@ -278,14 +294,67 @@ class Session:
         # reuse_blank=False: a tab of its own even so (a browser someone else is using: its tabs stay as they are).
         blank = [p for p in self.context.pages if p.url == "about:blank" and not hasattr(p, "_ca_world")
                  and reuse_blank]
-        page = blank[0] if blank else await self.context.new_page()
+        page = self.adopt(blank[0] if blank else await self.context.new_page())
+        if url:
+            await page.goto(url, wait_until="domcontentloaded")
+        return page
+
+    @staticmethod
+    def adopt(page):
+        """Make a tab Jet can observe and act in: one Jet opened, or one the site opened (a link with
+        target=_blank, window.open). Done once per tab.
+
+        A file picker the page opens is caught instead of shown (it would be a window of the operating system that
+        nothing here can fill): page._ca_chooser holds it until upload() answers it.
+        """
+        if hasattr(page, "_ca_world"):
+            return page
         page.on("crash", lambda *_: setattr(page, "_ca_crashed", True))
         watch_dialogs(page)
         page._ca_world = IsolatedWorld(page)
         page._ca_main, page._ca_frames, page._ca_oopif = None, {}, {}  # see _frames()
-        if url:
-            await page.goto(url, wait_until="domcontentloaded")
+        page._ca_chooser = None
+        page.on("filechooser", lambda chooser: setattr(page, "_ca_chooser", chooser))
         return page
+
+    async def file_fields(self, page):
+        """Every file field of the tab, in every frame (cross-site ones too) and open shadow root, shown or not: a
+        site's own "Upload résumé" button usually sits over a hidden one. Main frame first, then document order.
+        Each: {"label", "files" (names chosen now), "accept", "multiple", "disabled", "frame" (its url, None in the
+        main frame), "cdp", "node"}. Read in Jet's isolated worlds, like every other read: the page sees nothing."""
+        worlds = [(None, page._ca_world)] + [(fid, info["world"]) for fid, info in (await self._frames(page)).items()]
+        fields = []
+        for fid, world in worlds:
+            if await world.evaluate("1") is None:  # gone, or a dialog holds the page's scripts
+                continue
+            cdp = world.cdp
+            try:
+                found = await cdp.send("Runtime.evaluate", {"expression": FILE_INPUTS_JS, "contextId": world.ctx,
+                                                            "objectGroup": "cafiles"})
+                listed = found["result"].get("objectId")
+                items = (await cdp.send("Runtime.getProperties", {"objectId": listed, "ownProperties": True})
+                         )["result"] if listed else []
+                for item in items:
+                    if not item["name"].isdigit():
+                        continue
+                    oid = item["value"]["objectId"]
+                    info = await cdp.send("Runtime.callFunctionOn", {"functionDeclaration": FILE_FIELD_JS,
+                                                                     "objectId": oid, "returnByValue": True})
+                    node = (await cdp.send("DOM.describeNode", {"objectId": oid}))["node"]["backendNodeId"]
+                    value = info["result"]["value"]
+                    fields.append({**value, "frame": value["frame"] if fid else None, "cdp": cdp, "node": node})
+            except (PlaywrightError, KeyError):
+                continue  # navigated or detached while we looked
+            finally:
+                with contextlib.suppress(PlaywrightError):
+                    await cdp.send("Runtime.releaseObjectGroup", {"objectGroup": "cafiles"})
+        return fields
+
+    @staticmethod
+    async def set_files(field, paths):
+        """Put `paths` in a file field, replacing what it held ([] empties it). The browser fires input and change,
+        as after a person's pick in the file picker."""
+        await field["cdp"].send("DOM.setFileInputFiles", {"files": paths, "backendNodeId": field["node"]})
 
     async def close(self):
         """launch mode closes the browser; connect mode only drops our connection."""

@@ -381,6 +381,8 @@ ANNOTATIONS = {  # readOnly tools need no destructive/idempotent hints: the spec
     "list_skills": {"readOnlyHint": True, "openWorldHint": False},
     "forget_skill": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False},
     "close_tab": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False},
+    "upload": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": True},
+    "list_tabs": {"readOnlyHint": True, "openWorldHint": True},
 }
 
 
@@ -620,7 +622,8 @@ def test_the_browser_checks_every_request_unless_opted_out(monkeypatch, opt_in):
     monkeypatch.delenv("CLEARCOTE_ALLOW_PRIVATE_EGRESS", raising=False)
     monkeypatch.setenv("CLEARCOTE_JET_ALLOW_PRIVATE_EGRESS", opt_in)
     asyncio.run(mcp_server.Browser()._get_session())
-    assert routes == ([] if opt_in else ["**/*", "page"])
+    # the last "page" listener takes up tabs the site opens (mcp_server.Browser._watch_tabs), guarded or not
+    assert routes == (["page"] if opt_in else ["**/*", "page", "page"])
 
 
 # --- timeouts ------------------------------------------------------------------------------------------------------

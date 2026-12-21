@@ -29,6 +29,17 @@ class NeedsInput(Exception):
     """The goal does not contain a value this field requires; the caller must supply it."""
 
 
+class NoModelKey(RuntimeError):
+    """No decision model key: a step that needs the model cannot run (one by op and target needs none)."""
+
+
+def decide_key():
+    key = os.environ.get("TYPESAFE_API_KEY", "").strip()
+    if not key:
+        raise NoModelKey("no decision model key: set TYPESAFE_API_KEY (act with op and target needs none)")
+    return key
+
+
 async def post_json(url, key, body, headers=None):
     body = redact(body)  # a secret of the run in progress never leaves in a request, wherever the page put it
     for attempt in range(3):
@@ -188,7 +199,7 @@ async def choose(page, goal, history):
         }
     body = {"model": os.environ.get("TYPESAFE_MODEL", "jev-latest"), "state": view, "questions": questions}
     started = time.perf_counter()
-    result = await post_json(DECIDE_URL, os.environ["TYPESAFE_API_KEY"], body)
+    result = await post_json(DECIDE_URL, decide_key(), body)
     operation_answer = validate_choice(result["answers"].get("operation", {}), operations)
     operation = operation_answer["choice"]
     target, target_probabilities = None, {}
@@ -306,7 +317,7 @@ async def field_text_from_goal(context):
                                                  "rules": GOAL_FIND if context["field"].get("purpose") else GOAL_VALUE}}},
     }
     started = time.perf_counter()
-    result = await post_json(DECIDE_URL, os.environ["TYPESAFE_API_KEY"], body)
+    result = await post_json(DECIDE_URL, decide_key(), body)
     answer = validate_choice(result["answers"].get("value", {}), criteria)
     if answer["choice"] == "NONE":
         raise NeedsInput(context["field"]["label"])
@@ -509,7 +520,7 @@ async def rank_blocks(goal, blocks):
             for i in range(len(blocks))
         },
     }
-    result = await post_json(DECIDE_URL, os.environ["TYPESAFE_API_KEY"], body)
+    result = await post_json(DECIDE_URL, decide_key(), body)
     return ([result["answers"][f"b{i}"]["noul"] for i in range(len(blocks))], result.get("usage", {}))
 
 
