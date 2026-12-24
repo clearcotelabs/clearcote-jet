@@ -83,7 +83,8 @@
       .map(id=>name(byId(e,id),seen)).filter(Boolean).join(' ');
     return referenced || e.getAttribute('aria-label') ||
       ownLabels(e).map(l=>name(l,seen)).filter(Boolean).join(' ') || nearbyLabel(e) ||
-      (['button','submit','reset'].includes(e.type) ? e.value : '') || e.getAttribute('alt') ||
+      // Only an <input> button shows its value. A <button value="42">Delete</button> shows "Delete".
+      (e.tagName==='INPUT' && ['button','submit','reset'].includes(e.type) ? e.value : '') || e.getAttribute('alt') ||
       (e.tagName==='INPUT' ? '' : [...e.childNodes].map(n=>n.nodeType===3 ? n.textContent :
         n.nodeType===1 && n.getAttribute('aria-hidden')!=='true' ? name(n,seen) : '').join(' ').trim()) ||
       e.getAttribute('title') || e.getAttribute('placeholder') || '';
@@ -487,6 +488,7 @@
       if (value!==null) base[key]=value;
     }
     if (['checkbox','radio'].includes(e.type)) base.checked=String(e.checked);
+    if (e.hasAttribute('aria-pressed')) base.pressed=e.getAttribute('aria-pressed');
     const isSecret=secret(e);
     if (isSecret) base.filled=String(e.value.length>0);
     if (e.tagName==='SELECT') {
@@ -497,7 +499,7 @@
       const editable=!e.readOnly && e.getAttribute('aria-readonly')!=='true' &&
         (['textbox','searchbox','spinbutton','slider','datefield'].includes(rname) ||
           (rname==='combobox' && ['INPUT','TEXTAREA'].includes(e.tagName)));
-      const value=isSecret ? '' : 'value' in e ? String(e.value) :
+      const value=isSecret || e.tagName==='BUTTON' ? '' : 'value' in e ? String(e.value) :
         e.isContentEditable || rname==='combobox' ? e.innerText.trim() : '';
       actions.push({...base,kind:editable?'fill':'click',value});
       // Not for a date field: what a click there opens is the browser's own picker, which is not part of the page.
@@ -612,6 +614,28 @@
   for (const a of actions) if (!(a.node in guards)) guards[a.node]=JSON.stringify(cache.guard(cache.nodes.get(a.node)));
   const marker=[performance.timeOrigin,location.href,scrollX,scrollY,innerWidth,innerHeight,
     document.title,text,actions,page_key[6]];
+  // What a control belongs to (`item`: the text of its table row, list item or card), for a replay and for a question
+  // to a person: "Remove" says nothing about who. Not part of the marker, and not shown to the model. Among controls
+  // that read alike, the largest block around one that holds none of the others; else its row or list item.
+  const up=e=>e.parentElement || e.getRootNode().host || null;
+  const groups=new Map();
+  for (const a of actions.slice(0,250)) {
+    if (a.kind!=='click') continue;
+    const key=a.role+'\n'+a.label;
+    (groups.get(key) || groups.set(key,[]).get(key)).push(a);
+  }
+  for (const group of groups.values()) {
+    const held=new Map(); // how many of the group are inside each ancestor
+    if (group.length>1) for (const a of group)
+      for (let p=up(cache.nodes.get(a.node)); p; p=up(p)) held.set(p,(held.get(p)||0)+1);
+    for (const a of group) {
+      const e=cache.nodes.get(a.node);
+      let block=group.length>1 ? e : e.closest('tr,[role="row"],li,article,[role="listitem"]');
+      if (group.length>1) for (let p=up(e); p && p!==document.body && held.get(p)===1; p=up(p)) block=p;
+      const said=block && block!==e ? (block.innerText||'').replace(/\s+/g,' ').trim().slice(0,300) : '';
+      if (said && said!==a.label) a.item=said;
+    }
+  }
   const omitted_actions=Math.max(0,actions.length-250);
   actions.splice(250);
   actions.forEach((a,i)=>a.id='e'+(i+1));

@@ -79,6 +79,11 @@ time the same goal is run from the same page, Jet replays the skill with **no mo
 doesn't show again is skipped. If the page has changed (a button renamed, a step that is gone, an ending that doesn't
 match), the agent takes over from that point, decides only what changed, and saves the skill again.
 
+A replay acts on what the goal names, or hands over to the model. "Remove Pieter Jansen" finds Pieter's row wherever it
+is now, and removes nobody when he is no longer listed. "Cancel order #1042" never takes the button of #1043. A switch
+that is already on stays on. What a goal picks by rank ("the newest", "the cheapest") is chosen again by the model every
+time. A click that can't be taken back and was learned before 0.5.7 is learned once more.
+
 If the results came from a JSON request, the skill keeps that request too, and a replay reads the rows with it from
 inside the page, without clicking at all.
 
@@ -208,7 +213,7 @@ nothing else (logs go to stderr), and it is plain ASCII.
 | `goal` | required: the task, a template when `values` is given |
 | `url` | the start page, opened in a new tab of the worker's own (the tabs already open stay as they are); without it the first open tab is used, and nothing is learned |
 | `values`, `secret` | the slots' values, and which of them are secret |
-| `confirm` | ask before a click that can't be taken back (default off) |
+| `confirm` | ask before a click that can't be taken back, and before Enter outside a search box (default off) |
 | `humanize` | human-paced mouse and keys (default on) |
 | `reuse` | learn the task once and replay it with no model after (default on) |
 | `skills_dir` | where skills are kept (default `CLEARCOTE_JET_SKILLS`, then `~/.clearcote-jet/skills`) |
@@ -221,7 +226,7 @@ Events, by `type`:
 |---|---|
 | `ready` | at once, with `version` |
 | `step` | after each action: the step as `trace` has it (`step`, `kind`, `action`, `text`, `probability`, `url`, `replayed`...) |
-| `needs_confirmation` | with `confirm`, before a click that can't be taken back: `pending` (`kind`, `label`, `role`) and `detail`. Nothing is clicked until the program writes `{"cmd": "approve"}`; `{"cmd": "cancel"}`, or closing stdin, cancels. After an approval the task goes on from there (a replay from its next step), and the next such click is asked about again |
+| `needs_confirmation` | with `confirm`, before a click that can't be taken back: `pending` (`kind`, `label`, `role`; `item`, the text of the row or card the control is in, or for Enter the field and what was typed; `nth` among controls labelled alike) and `detail`. Nothing is clicked until the program writes `{"cmd": "approve"}`; `{"cmd": "cancel"}`, or closing stdin, cancels. After an approval the task goes on from there (a replay from its next step), and the next such click is asked about again |
 | `result` | the end: `status`, `detail`, `url`, `title`, `elapsed_ms`, `actions`, `decisions`, `usage`, `skill`, `pending`, `markdown` (at most 4,000 characters, `markdown_truncated`), `items` (at most 200 rows) and `items_count`. Exit code 0 |
 | `error` | the request was wrong, the browser could not be reached, or the task failed: `message`. Exit code 1 |
 
@@ -348,7 +353,7 @@ Put them in `.env` (see `.env.example`) or the environment:
 | `markdown` | the parts of the final page that answer the goal; for a run that did not finish, what was on screen |
 | `items` | the rows of the final page's list of results (title, link, price, image), read without a model; empty if there is none |
 | `skill` | with skills: `learned`, `replayed`, `shortcut` (the rows came straight from the request behind the list) or `repaired` |
-| `pending` | with `confirm`: the click it stopped before |
+| `pending` | with `confirm`: the click (or Enter) it stopped before, and in `item` the row it belongs to |
 
 ## How it works
 
@@ -396,6 +401,8 @@ Put them in `.env` (see `.env.example`) or the environment:
 - Links inside closed menus, and controls scrolled away inside a scroll box, are offered only once a run is stuck on
   a page, and one level deep: a submenu inside a menu is not opened, nor a box scrolled away inside another box.
 - `done` is the model's judgement. Check what matters.
+- `confirm` knows a click that can't be taken back by the words on it, in 18 languages. A button that says
+  only "Proceed", or uses a word that is not on the list, is clicked without asking.
 - Week and colour fields are not filled. A date with only numbers that reads two ways (03/04/2027) is read in the order
   of the browser's language: month first in US English, day first elsewhere.
 - Comparing items across a list ("the cheapest") is unreliable when the list does not fit on one screen.

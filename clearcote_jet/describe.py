@@ -2,13 +2,61 @@
 
 import re
 
-# Clicks that cannot be taken back: sending, buying, booking, deleting, signing up. With `confirm`, the loop stops
-# before one of these and asks. Search, filter and navigation buttons are not on the list.
-IRREVERSIBLE = re.compile(
-    r"\b(send|submit|post|publish|book|reserve|order(?!\s+by\b)|buy|purchase|pay|checkout|check out|place order|confirm|delete|"
-    r"remove|unsubscribe|subscribe|sign up|register|donate|transfer|verzenden|versturen|bestellen|betalen|kopen|"
-    r"boeken|verwijderen|senden|absenden|kaufen|bezahlen|buchen|löschen|envoyer|acheter|payer|réserver|supprimer|"
-    r"enviar|comprar|pagar|reservar|eliminar|invia|acquista|paga|prenota|elimina)\b", re.I)
+# Clicks that cannot be taken back: sending, buying, booking, deleting, signing up, ending something. With `confirm`, the
+# loop stops before one of these and asks. Search, filter and navigation buttons are not on the list. A word that is
+# harmless alone needs what it acts on: "Cancel" closes a dialog, "Cancel subscription" does not.
+_THING = (r"(?:\w+\s+){0,3}(?:subscriptions?|orders?|bookings?|reservations?|memberships?|plans?|accounts?|appointments?|"
+          r"applications?|payments?|trial|service|contracts?|policy|tickets?|profile|data|passwords?|keys?|tokens?|"
+          r"access|users?|members?)\b")
+_WORDS = [
+    # English
+    r"send|submit|post|(?:un)?publish|book|reserve|order(?!\s+by\b)|buy|purchase|pay|payment|checkout|check out|place order|confirm|"
+    r"delete|remove|unsubscribe|subscribe|sign up|register|donate|transfer|withdraw(?:al)?|empty (?:trash|bin|cart)|drop (?:table|database)|erase|wipe|destroy|deactivate|"
+    r"terminate|revoke|refund|approve|authori[sz]e|deploy|merge|reply|invite|bid|sell|renew|finish",
+    rf"(?:cancel|close|end|disable|reset|discard|block|ban|suspend|create|stop)\s+{_THING}",
+    r"apply (?:now|for|to)|accept (?:the |this |your )?(?:offer|quote|invitation|contract|proposal|bid|job)|"
+    r"sign (?:the |this |your )?(?:contract|document|agreement|now|and)|upgrade (?:now|plan|to)|leave (?:the |this )?"
+    r"(?:group|team|channel|server|organi[sz]ation|workspace)|yes,? (?:i['’]?m sure|i am sure|delete|cancel|remove|continue|proceed|do it|close)",
+    # Dutch
+    r"verzend(?:en)?|verstu(?:ur|ren)|bestel(?:len|ling plaatsen)?|plaats (?:je |uw |de )?bestelling|betaal|betalen|"
+    r"afrekenen|(?<!te )koop(?: nu| direct)?|kopen|boeken|boek (?:nu|direct|een|je|uw)|reserveer|reserveren|"
+    r"verwijder(?:en)?|bevestig(?:en)?|opzeggen|annuleer|annuleren|publiceer|publiceren|inschrijven|abonneren|stopzetten|(?:reactie|bericht|bod) plaatsen|"
+    r"account (?:sluiten|opheffen)|overmaken",
+    # German
+    r"senden|absenden|abschicken|kaufen|bezahlen|buchen|löschen|kündigen|bestellen|bestellung aufgeben|bestätigen|reservieren|"
+    r"entfernen|stornieren|überweisen|veröffentlichen|registrieren|abonnieren|beantragen|konto (?:schließen|auflösen)",
+    # French
+    r"envoyer|acheter|payer|réserver|supprimer|résilier|commander|passer (?:la |ma )?commande|valider|confirmer|publier|retirer|effacer|"
+    r"s['’]inscrire|s['’]abonner|rembourser|annuler (?:ma|la|mon|le|l['’])\s*\w+|fermer (?:mon|le) compte",
+    # Spanish, Portuguese
+    r"enviar|comprar|pagar|reservar|eliminar|confirmar|borrar|publicar|suscribir(?:se|me)?|darse de baja|"
+    r"(?:realizar|hacer|finalizar|tramitar) (?:el )?(?:pedido|compra|pago)|cancelar (?:mi |la |el |a |o |minha )?(?:suscripción|"
+    r"pedido|reserva|cuenta|assinatura|conta)|transferir|excluir|apagar|remover|encomendar|assinar",
+    # Italian
+    r"invia|acquista|paga|prenota|elimina|ordina(?! per\b)|conferma|cancella|pubblica|iscriviti|disdici|rimuovi|compra",
+    # Polish
+    r"kup(?:ić|uję)?|usuń|wyślij|zamawiam|zamów|zapłać|płacę|potwierdź|potwierdzam|opublikuj|zarezerwuj",
+    # Swedish, Danish, Norwegian
+    r"skicka|köp|betala|beställ|radera|ta bort|bekräfta|boka|send|køb|kjøp|betal|bestil|bestill|slet|slett|bekræft|bekreft",
+    # Turkish
+    r"satın al|sil|gönder|öde|onayla|sipariş ver",
+    # Russian, Ukrainian
+    r"удалить|оплатить|купить|заказать|оформить заказ|отправить|подтвердить|забронировать|опубликовать|"
+    r"отменить (?:заказ|подписку|бронь)|видалити|сплатити|купити|замовити|надіслати|підтвердити",
+    # Arabic
+    r"حذف|إرسال|شراء|ادفع|دفع|تأكيد|حجز|اشترك",
+]
+# Chinese, Japanese and Korean write no spaces between words, so there is no word edge to look for.
+_NO_EDGES = (r"削除|送信|注文(?!履歴|一覧|詳細)|購入(?!履歴)|予約(?!一覧|履歴|状況)|支払|確定|退会|解約|申し込|申込|投稿(?!一覧)|公開|"
+             r"提交|删除|刪除|购买|購買|支付|付款|下单|下單|发送|發送|确认|確認|预订|預訂|发布|發佈|注销|取消(?:订单|订阅|訂單)|"
+             r"삭제|보내기|전송|구매(?! ?내역)|결제(?! ?내역)|주문(?! ?내역)|예약(?! ?내역)|탈퇴|해지")
+IRREVERSIBLE = re.compile(rf"\b(?:{'|'.join(_WORDS)})\b|{_NO_EDGES}", re.I)
+# A place to look at, not a deed: "Order history", "Book reviews", "Payment methods". Only where nothing else is said.
+LOOKS_AT = re.compile(
+    r"^(?:(?:view|see|show|open|track|my|your|all)\s+)?(?:orders?|book|post|payments?|transfer|bid|refund|register|reply)\s+"
+    r"(?:history|status|details|overview|reviews?|guide|policy|methods?|options|list|summary|tracking|confirmation|number)$|"
+    r"^(?:view|see|show|track)\s+(?:\w+\s+)?(?:orders?|bookings?|payments?|posts?|refunds?)$|^remove (?:all )?filters?$|"
+    r"^pay as you go\b(?!.*\b(?:buy|order)\b)", re.I)
 
 # Cookie and consent buttons: a replay skips one that does not show this time.
 CONSENT = re.compile(
@@ -61,15 +109,59 @@ def shape(text):
 
 
 def irreversible(action):
-    return action.get("kind") == "click" and bool(IRREVERSIBLE.search(action.get("label") or ""))
+    label = " ".join((action.get("label") or "").split())
+    return action.get("kind") == "click" and bool(IRREVERSIBLE.search(label)) and not LOOKS_AT.search(label)
+
+
+SEARCHLIKE = re.compile(r"\b(search|find|query|look ?up|filter|zoek\w*|such(?:e|en)|buscar|recherch\w*)\b", re.I)
+
+
+def searchlike(step):
+    """A field Enter submits: a search box, a combobox, or a one-line field named for searching. Not a form's address
+    or message field, where Enter adds a line or does nothing."""
+    return step.get("role") in ("searchbox", "combobox") or bool(SEARCHLIKE.search(step.get("action") or ""))
+
+
+def needs_asking(action, history):
+    """With `confirm`: a click that can't be taken back, or Enter, which sends whatever field was typed into (a chat
+    message, a form). Enter in a search box only searches."""
+    if action.get("kind") == "key" and action.get("key") == "Enter":
+        return not (history and history[-1].get("kind") == "fill" and searchlike(history[-1]))
+    return irreversible(action)
+
+
+def pending_step(action, actions, history=()):
+    """What is asked about: {kind, label, role}, and where the label does not say it all `item` (the text of the row
+    the control is in; for Enter, the field and what was typed) and `nth` (its place among controls labelled alike)."""
+    asked = {"kind": action["kind"], "label": action["label"], "role": action.get("role")}
+    if action["kind"] == "key":
+        if history and history[-1].get("kind") == "fill":
+            asked["item"] = f"{history[-1].get('action')}: {history[-1].get('text')}"[:200]
+        return asked
+    if action.get("item"):
+        asked["item"] = action["item"][:200]
+    if nth := target_info(action, actions)["nth"]:
+        asked["nth"] = nth
+    return asked
+
+
+def why_asked(asked):
+    of = (" (", Quote(asked["item"][:120]), ")") if asked.get("item") else ()
+    return Said("stopped before ", Quote(asked["label"][:80]), *of, ", which can't be taken back: confirm to go ahead")
 
 
 def same_control(pending, actions):
-    """The control `pending` ({kind, label, role}, and `nth` among those alike) names, on a page looked at again
-    (after a person confirmed it); None when it is gone."""
-    hits = [a for a in actions if a.get("kind") == pending.get("kind") and a.get("role") == pending.get("role")
+    """The control `pending` (see pending_step) names, on a page looked at again (after a person confirmed it); None
+    when it is gone. A person said yes to one item: a control alike in another row is not it."""
+    hits = [a for a in actions if a.get("kind") == pending.get("kind") and pending.get("role") in (None, a.get("role"))
             and norm(a.get("label")) == norm(pending.get("label"))]
+    if pending.get("item") and pending.get("kind") != "key":
+        hits = [a for a in hits if norm((a.get("item") or "")[:200]) == norm(pending["item"])]
+        return hits[0] if hits else None
     return hits[min(pending.get("nth", 0), len(hits) - 1)] if hits else None
+
+
+STATES = ("expanded", "selected", "pressed", "checked")
 
 
 def target_info(action, actions):
@@ -82,6 +174,15 @@ def target_info(action, actions):
              and shape(a.get("label")) == shape(action.get("label"))]
     info = {"nth": next((i for i, a in enumerate(same) if a is action), 0),
             "nth_shape": next((i for i, a in enumerate(alike) if a is action), 0)}
+    if kind == "click" and "node" in action:
+        info["alike"] = len(same)
+        if action.get("item") and (len(same) > 1 or irreversible(action)):
+            info["item"] = action["item"]  # which of them: the text of its row
+        for key in STATES:
+            if key in action:
+                info["was"] = {key: action[key]}  # on or off before the click, so a replay does not flip it back
+    if kind == "key":
+        info["key"] = action.get("key")
     if kind == "select":
         info["value"] = action.get("value")
     if kind == "scroll":

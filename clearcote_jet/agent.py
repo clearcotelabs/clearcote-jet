@@ -7,7 +7,8 @@ import time
 from playwright.async_api import Error as PlaywrightError
 
 from .browser import BrowserClosed, StalePage
-from .describe import Quote, Said, best_list, end_lines, irreversible, plain, same_control, target_info
+from .describe import (Quote, Said, best_list, end_lines, irreversible, needs_asking, pending_step, plain, same_control,
+                       searchlike, target_info, why_asked)
 from .model import (MAX_RANKED_BLOCKS, NeedsInput, add_usage, answered, choose, estimate_usd, field_context, field_text,
                     page_view, rank_blocks, resolve, resolve_redirects, screen_anchor, split_chunks)
 from .questions import MAX_SCROLL_STREAK, MAX_STEPS, MENU_SCROLL_STREAK
@@ -57,15 +58,6 @@ def goal_keys(goal):
             out.append({"id": f"key_{name.lower()}", "kind": "key", "key": key,
                         "label": f"Press the {name} key (in the field or page that has focus)"})
     return out
-
-
-SEARCHLIKE = re.compile(r"\b(search|find|query|look ?up|filter|zoek\w*|such(?:e|en)|buscar|recherch\w*)\b", re.I)
-
-
-def searchlike(step):
-    """A field Enter submits: a search box, a combobox, or a one-line field named for searching. Not a form's address
-    or message field, where Enter adds a line or does nothing."""
-    return step.get("role") in ("searchbox", "combobox") or bool(SEARCHLIKE.search(step.get("action") or ""))
 
 
 NUMBERS = {"once": 1, "twice": 2, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8,
@@ -220,8 +212,9 @@ async def run(session, goal, url=None, page=None, on_step=None, history=None, co
     """Run one goal in a tab. Returns a result dict; the tab is left open for the caller to close.
 
     history: steps already done in this tab (a replayed skill that lost its way), so the loop carries on from them.
-    confirm: stop before a click that can't be taken back (send, buy, book, delete...), with status
-        needs_confirmation and the click in `pending`; nothing is clicked.
+    confirm: stop before a click that can't be taken back (send, buy, book, delete...), and before Enter anywhere but
+        in a search box, with status needs_confirmation and the step in `pending` (`item` in it: the row the control
+        belongs to, or for Enter the field and its text); nothing is done.
     approve: with confirm, ask instead of stopping: approve(pending, detail) (it may be async) is called before such
         a click. True clicks it and the run goes on (the next such click is asked about again); False ends the run
         with status cancelled.
@@ -405,10 +398,9 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                                               or a.get("kind") != action["kind"]]}
                 if any(a.get("kind") in ("click", "fill", "select") for a in state["actions"]):
                     continue
-            if confirm and irreversible(action) and not (approved and same_control(approved, [action])):
-                asked = {"kind": action["kind"], "label": action["label"], "role": action.get("role")}
-                why = Said("stopped before ", Quote(action["label"][:80]),
-                           ", which can't be taken back: confirm to go ahead")
+            if confirm and needs_asking(action, history) and not (approved and same_control(approved, [action])):
+                asked = pending_step(action, state["actions"], history)
+                why = why_asked(asked)
                 if approve is None:
                     status, pending, detail = "needs_confirmation", asked, why
                     break
@@ -416,7 +408,7 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                     status, detail = "cancelled", Said("not confirmed: ", Quote(action["label"][:80]))
                     break
                 # The page may have moved on while the person decided: look again and find the same control.
-                approved = {**asked, "nth": target_info(action, state["actions"])["nth"]}
+                approved = asked
                 state = await look()
                 action = same_control(approved, state["actions"])
                 if action is None:
@@ -486,7 +478,9 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
             elif _submits(action):
                 submitted = (_page_of(state["url"]), ms())
             state = new_state
-            if on_step and inspect.isawaitable(reported := on_step(history[-1])):
+            # a secret the page put in its address is in the step too (`led_to`): what is reported leaves without it
+            shown_step = each_string(history[-1], fill.mask) if fill and fill.secret else history[-1]
+            if on_step and inspect.isawaitable(reported := on_step(shown_step)):
                 await reported
             scrolls = history[-MENU_SCROLL_STREAK:]
             if (len(scrolls) == MENU_SCROLL_STREAK and all(h["kind"] == "scroll" for h in scrolls)

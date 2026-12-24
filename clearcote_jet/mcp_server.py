@@ -53,7 +53,7 @@ from playwright.async_api import Error as PlaywrightError
 from .agent import run, step
 from .browser import DEFAULT_PROFILE, Session, StalePage
 from .cli import load_env_file
-from .describe import Quote, Said, norm
+from .describe import Quote, Said, norm, same_control
 from . import egress
 from .egress import EgressRefused, check_url, guard_context, guard_redirects, private_allowed
 from .untrusted import defuse, fence, fence_inline
@@ -421,11 +421,16 @@ def _format(tab_id, result):
     return "\n".join(lines)
 
 
-def _pending_index(view, pending):
-    """The index the paused click has in a fresh snapshot of the tab, so the caller can confirm it with act."""
+def _go_ahead(view, pending, tab_id):
+    """The act call that does the paused step on a fresh snapshot of the tab (`view`), or None when it is not there.
+    The very control that was asked about: "Remove" in another row is another person."""
+    if pending["kind"] == "key":  # Enter is offered by the run, not by a snapshot: put it where act finds it
+        view["actions"].append({"id": "key_enter", "kind": "key", "key": "Enter", "label": pending["label"]})
+        return f"act(tab_id={tab_id!r}, op='KEY_ENTER')"
     _, targets, _ = page_view(view, [])
-    return next((i for i, a in (targets.get("CLICK") or {}).items()
-                 if norm(a.get("label")) == norm(pending["label"])), None)
+    action = same_control(pending, view["actions"])
+    index = next((i for i, a in (targets.get("CLICK") or {}).items() if a is action), None)
+    return index and f"act(tab_id={tab_id!r}, op='CLICK', target={index!r})"
 
 
 def _format_view(state):
@@ -568,9 +573,12 @@ async def browse(goal: str, ctx: Context, url: str | None = None, tab_id: str | 
             reply = _format(tab_id, result)
             if result["status"] == "needs_confirmation":
                 tab.view = await session.observe(tab.page)
-                index = _pending_index(tab.view, result["pending"])
-                reply += ("\n\nnot clicked yet: " + _page(result["pending"]["label"]) +
-                          (f"\nto go ahead: act(tab_id={tab_id!r}, op='CLICK', target={index!r})" if index else
+                pending = result["pending"]
+                call = _go_ahead(tab.view, pending, tab_id)
+                reply += (("\n\nnot pressed yet: " if pending["kind"] == "key" else "\n\nnot clicked yet: ")
+                          + _page(pending["label"])
+                          + (" in " + _page(pending["item"][:200]) if pending.get("item") else "") +
+                          (f"\nto go ahead: {call}" if call else
                            "\ntake a snapshot to find it, then act on it to go ahead"))
             return reply
     except ToolError as e:

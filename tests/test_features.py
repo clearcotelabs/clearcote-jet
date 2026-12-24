@@ -189,8 +189,8 @@ def test_a_label_keeps_its_shape_when_its_numbers_change():
 def test_target_info_remembers_the_place_among_alike_controls():
     links = [{"node": i, "kind": "click", "role": "link", "label": label}
              for i, label in enumerate(["12 comments", "Open", "87 comments", "Open"], 1)]
-    assert target_info(links[3], links) == {"nth": 1, "nth_shape": 1}
-    assert target_info(links[2], links) == {"nth": 0, "nth_shape": 1}
+    assert target_info(links[3], links) == {"nth": 1, "nth_shape": 1, "alike": 2}
+    assert target_info(links[2], links) == {"nth": 0, "nth_shape": 1, "alike": 1}
 
 
 def test_lists_need_names_and_the_best_named_list_wins():
@@ -345,7 +345,7 @@ def test_a_link_inside_a_menu_is_learned_and_replayed_with_no_model(monkeypatch,
     assert first["status"] == "done" and first["skill"]["used"] == "learned"
     skill = store.get(goal, url)
     assert skill["steps"] == [{"kind": "click", "role": "link", "label": "Docs › Recommended settings", "nth": 0,
-                               "nth_shape": 0, "in_menu": True}]
+                               "nth_shape": 0, "alike": 1, "in_menu": True}]
     no_model(monkeypatch)
     site = DocsSite()
     again = asyncio.run(run_with_skill(site, goal, url=url, page=Page(url), store=store))
