@@ -11,6 +11,8 @@ token, so the same skill replays for every set of values.
 """
 
 import contextvars
+import functools
+import html
 import json
 import re
 
@@ -22,6 +24,40 @@ SLOT = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_.-]*)\s*\}\}")
 MIN_INSIDE = 3
 # The secrets of the run in progress (value, token): model.post_json takes them out of every request.
 SECRETS = contextvars.ContextVar("clearcote_jet_secrets", default=())
+
+
+@functools.lru_cache(maxsize=64)
+def written(value):
+    """A pattern for `value` as it is and as pages, addresses and JSON write it, character by character: a site that
+    puts its login form in the address shows "p&ss 1" as p%26ss+1 (and as p%2526ss%2B1 in an address inside that
+    address), HTML writes p&amp;ss, JSON writes a quote as \\" and an o-umlaut as \\u00f6."""
+    def hexed(s):  # hex digits in either case
+        return "".join(f"[{c.lower()}{c.upper()}]" if c.isalpha() else c for c in s)
+
+    def forms(c):
+        try:
+            octets = c.encode("utf-8")
+        except UnicodeEncodeError:  # half of a surrogate pair
+            return re.escape(c)
+        ways = [re.escape(c), "".join(f"%(?:25)*{hexed(f'{b:02x}')}" for b in octets)]
+        if c == " ":
+            ways += [r"\+", "%(?:25)*2[bB]", "&nbsp;"]
+        if html.escape(c) != c:
+            ways.append(re.escape(html.escape(c)))
+        if not c.isalnum() or ord(c) > 127:
+            ways.append(rf"&#0*{ord(c)};|&#[xX]0*{hexed(f'{ord(c):x}')};")
+        if (escaped := json.dumps(c)[1:-1]) != c:  # \\+: JSON inside JSON escapes the backslash again
+            ways.append("".join(r"\\+u" + hexed(part) for part in escaped.split("\\u")[1:]) if "\\u" in escaped
+                        else r"\\+" + re.escape(escaped[1:]))
+        return "(?:" + "|".join(sorted(ways, key=len, reverse=True)) + ")"
+    return re.compile("".join(forms(c) for c in value))
+
+
+def hide(text, pairs):
+    """`text` with every value of `pairs` ((value, token), ...) replaced by its token, however it is written there."""
+    for value, tok in pairs:
+        text = written(value).sub(lambda m, tok=tok: tok, text)
+    return text
 
 
 class MissingValue(Exception):
@@ -108,12 +144,11 @@ class Values:
         return text
 
     def mask(self, text):
-        """`text` with every secret value replaced by its token: for anything that leaves the process."""
+        """`text` with every secret value replaced by its token, encoded ones too (see written): for anything that
+        leaves the process."""
         if not isinstance(text, str) or not text:
             return text
-        for value, tok in self._pairs(sorted(self.secret)):
-            text = text.replace(value, tok)
-        return text
+        return hide(text, self._pairs(sorted(self.secret)))
 
     def secrets(self):
         return tuple(self._pairs(sorted(self.secret)))
@@ -147,11 +182,9 @@ def each_string(obj, fn):
 
 
 def redact(body, secrets=None):
-    """A model request with every secret value of the run in progress written as its token (any depth, any field)."""
+    """A model request with every secret value of the run in progress written as its token (any depth, any field, and
+    however the page or its address encodes it)."""
     secrets = SECRETS.get() if secrets is None else secrets
     if not secrets:
         return body
-    text = json.dumps(body)
-    for value, tok in secrets:
-        text = text.replace(json.dumps(value)[1:-1], json.dumps(tok)[1:-1])
-    return json.loads(text)
+    return each_string(body, lambda s: hide(s, secrets))
