@@ -1,4 +1,20 @@
+<div align="center">
+
+<img src="docs/assets/readme-banner.png" alt="Clearcote Jet: say what you want done, Jet does it, next to Clyde the chameleon" width="100%" />
+
 # Clearcote Jet
+
+**Say what you want done. Jet does it.**
+
+[![CI](https://img.shields.io/github/actions/workflow/status/clearcotelabs/clearcote-jet/ci.yml?branch=main&label=tests&style=flat-square&labelColor=0d0f14&color=12b9ad)](https://github.com/clearcotelabs/clearcote-jet/actions/workflows/ci.yml)
+[![Python](https://img.shields.io/badge/python-3.10%2B-12b9ad?logo=python&logoColor=white&style=flat-square&labelColor=0d0f14&color=12b9ad)](pyproject.toml)
+[![MCP server](https://img.shields.io/badge/MCP-server-12b9ad?style=flat-square&labelColor=0d0f14&color=12b9ad)](#as-a-tool-for-your-ai-assistant-mcp)
+[![License](https://img.shields.io/badge/license-MIT-12b9ad?style=flat-square&labelColor=0d0f14&color=12b9ad)](LICENSE)
+[![Discord](https://img.shields.io/badge/Discord-join-12b9ad?logo=discord&logoColor=white&style=flat-square&labelColor=0d0f14&color=12b9ad)](https://discord.gg/WxvCjAnXZm)
+
+[Website](https://www.clearcotelabs.com/?utm_source=github&utm_medium=readme&utm_content=hero-nav) · [Docs](https://www.clearcotelabs.com/docs?utm_source=github&utm_medium=readme&utm_content=hero-nav) · [Pricing](https://www.clearcotelabs.com/pricing?utm_source=github&utm_medium=readme&utm_content=hero-nav) · [Discord](https://discord.gg/WxvCjAnXZm)
+
+</div>
 
 **Tell it what you want done on a website. Jet reads the page, picks the next step in about a quarter of a second,
 does it with a real mouse and keyboard in [Clearcote](https://clearcotelabs.com), and hands you the answer.**
@@ -425,6 +441,20 @@ python tests/e2e/check_mcp_hardening.py    # annotations, refused local urls, ti
 python tests/e2e/check_skills.py           # learn, replay, repair, lists, the request shortcut, confirm and find
 python tests/e2e/check_worker.py           # the worker as a process: a template learned, replayed with other values, approve and cancel
 ```
+
+## More from Clearcote
+
+<img src="docs/assets/clyde.svg" alt="Clyde, the Clearcote chameleon" width="120" align="right" />
+
+| | |
+|---|---|
+| [Clearcote Browser](https://github.com/clearcotelabs/clearcote-browser) | The browser itself, with SDKs for Python, Node.js and .NET |
+| [Profile Manager](https://github.com/clearcotelabs/clearcote-profile-manager) | Create, organize and launch browser profiles from a desktop app |
+| [Profiles](https://github.com/clearcotelabs/clearcote-profiles) | Ready-to-use device profiles from real machines |
+| [Tracker](https://github.com/clearcotelabs/clearcote-tracker) | Which websites work in a hosted Clearcote browser |
+| [Hermes plugin](https://github.com/clearcotelabs/hermes-browser-clearcote) | Clearcote as the browser for Hermes Agent |
+
+[Website](https://www.clearcotelabs.com/?utm_source=github&utm_medium=readme&utm_content=more) · [Docs](https://www.clearcotelabs.com/docs?utm_source=github&utm_medium=readme&utm_content=more) · [Pricing](https://www.clearcotelabs.com/pricing?utm_source=github&utm_medium=readme&utm_content=more) · [Discord](https://discord.gg/WxvCjAnXZm)
 
 ## License
 
