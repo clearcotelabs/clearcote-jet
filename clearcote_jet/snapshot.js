@@ -379,6 +379,12 @@
   // A list's pager: its links read "2" or "Next", which says nothing out of context, so they are named "Pages › 2".
   const inPager=e=>!!e.closest('[aria-label*="aginat" i],.pagination,.pager,[class*="paginat" i]');
   const pageLabel=(e,label)=>(label.length<=16 && inPager(e) ? 'Pages › '+label : label).slice(0,200);
+  // A click that changes something rather than shows something: it sends a form (a search form only looks), sets a
+  // choice, or saves a file. The loop never takes such a click as a guess (agent.py, a BLOCKED's fallback).
+  const searches=f=>f.matches('[role="search"]') || !!f.closest('[role="search"],search') ||
+    !!f.querySelector('input[type="search"],[role="searchbox"],input[name="q"],input[name="query"],input[name="search"]');
+  const deed=(e,rname)=>['checkbox','radio','switch','menuitemradio','menuitemcheckbox'].includes(rname) ||
+    e.hasAttribute('download') || (['submit','image'].includes(e.type) && !!e.form && !searches(e.form));
   const actions=[];
   const picked=[];
   for (const e of deepAll(selector)) {
@@ -482,7 +488,7 @@
   }
   for (const {e,rname,label,covered,panel} of picked) {
     const base={node:identity(e),role:rname,label,...(rname==='datefield' ? {date:e.type} : {}),...(covered ? {covered:true} : {}),
-      ...(panel ? {panel:identity(panel)} : {})};
+      ...(deed(e,rname) ? {deed:true} : {}),...(panel ? {panel:identity(panel)} : {})};
     for (const key of ['checked','selected','expanded']) {
       const value=e.getAttribute('aria-'+key);
       if (value!==null) base[key]=value;
