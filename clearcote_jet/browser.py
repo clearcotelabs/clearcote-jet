@@ -323,6 +323,9 @@ class Session:
         page.on("request", lambda r: r.resource_type in ("document", "xhr", "fetch") and page._ca_busy.add(r))
         for over in ("requestfinished", "requestfailed"):
             page.on(over, page._ca_busy.discard)
+        # Data whose body the page never reads is never "finished" (a feed that only waits for the answer kept a run
+        # waiting 30 s, 2026-12-31): there the answer itself is the end.
+        page.on("response", lambda r: r.request.resource_type != "document" and page._ca_busy.discard(r.request))
         page.on("filechooser", lambda chooser: setattr(page, "_ca_chooser", chooser))
         return page
 
@@ -1085,13 +1088,18 @@ class Session:
         """The price a product page is about: the largest one on it that is not struck through. "" without one."""
         return await self._eval(page, r"""(() => { try {
           const money = /[$€£¥₹₽₺₩]|\b(?:EUR|USD|GBP|CHF|PLN|SEK|NOK|DKK|CZK|INR|JPY|AUD|CAD)\b/;
+          const struck = e => /^(DEL|S|STRIKE|SCRIPT|STYLE)$/.test(e.tagName) || getComputedStyle(e).textDecorationLine.includes('line-through');
+          const read = e => [...e.childNodes].map(c => c.nodeType === 3 ? c.data : c.nodeType === 1 && !struck(c) ? read(c) : '').join(' ');
           let best = null, size = 0, n;
           const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
           for (let left = 20000; left-- && (n = walk.nextNode());) {
             if (!money.test(n.data)) continue;
             const e = n.parentElement, box = e.closest('p,div,li,td,section') || e;
-            if (!e.getClientRects().length || e.closest('nav,header,footer,del,s,strike,script,style')) continue;
-            const t = (box.innerText || '').length < 60 ? box.innerText : e.innerText, s = parseFloat(getComputedStyle(e).fontSize);
+            if (!e.getClientRects().length || e.closest('nav,header,footer,del,s,strike,script,style') ||
+                getComputedStyle(e).textDecorationLine.includes('line-through')) continue;
+            let t = read(e);
+            if (!/\d/.test(t) && read(box).length < 60) t = read(box); // "€" and its digits in elements of their own
+            const s = parseFloat(getComputedStyle(e).fontSize);
             if (/[1-9]/.test(t) && s > size) { best = t; size = s; }
           }
           return (best || '').replace(/\s+/g, ' ').slice(0, 80);

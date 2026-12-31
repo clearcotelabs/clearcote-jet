@@ -385,7 +385,9 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                 if v := value(kind, await session.main_price(page) if kind == "price" else state["text"]):
                     seen[here] = (state.get("title") or here, v)
             if not fact and (best := opened(goal, seen)):
-                fact = f"The pages opened so far, {best[0]}"
+                fact = f"{len(seen)} pages opened so far, {best[0]}"
+            elif not fact and seen:
+                fact = "1 page opened so far: " + "; ".join(f"{n} ({v[1]})" for n, v in seen.values())
             if fact:
                 state = {**state, "ranking": fact}
         extra = list(keys)
@@ -421,7 +423,7 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                 # before pressing the button that just worked once more (2026-12-31: a lamp put in the cart twice).
                 asked_met.add(state["marker"])
                 try:
-                    met, used, took = await goal_met(goal, history, state)
+                    met, used, took = await goal_met(goal, history, state, **({"least": 0.5} if again else {}))
                 except Exception:  # noqa: BLE001  a bonus: without an answer the run goes on as it would
                     met, used, took = False, {}, 0
                 add_usage(decide_usage, used)

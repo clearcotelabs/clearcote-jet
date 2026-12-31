@@ -137,3 +137,9 @@ def test_a_gesture_is_never_a_guess():
     drag = {"kind": "select", "role": "draggable", "drag": True, "label": "Drag › A → Done", "node": 1}
     turn = {"kind": "click", "role": "item", "gesture": "dblclick", "label": "Double-click › notes.txt", "node": 2}
     assert not only_looks(drag) and not only_looks(turn)
+
+
+def test_dropping_on_a_bin_asks_first():
+    from clearcote_jet.describe import needs_asking
+    drag = lambda to: {"kind": "select", "drag": True, "label": f"Drag › Delete old files → {to}", "node": 1}  # noqa: E731
+    assert needs_asking(drag("Trash"), []) and not needs_asking(drag("Done"), [])

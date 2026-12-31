@@ -415,7 +415,9 @@ Put them in `.env` (see `.env.example`) or the environment:
   of contents, and stops after 12 scrolls in a row with `blocked`.
 - `browse` does not follow a link into a new tab or upload files by itself: over MCP, the new tab gets an id and
   `upload` fills file fields. Closed shadow roots, canvas apps and CAPTCHAs are not handled. Controls inside iframes
-  are; scrolling inside an iframe is not.
+  are, also those further down in the iframe. Cards can be dragged to another column (elements marked as draggable),
+  and items double- or right-clicked where the page says that is how it works. Dragging inside an iframe, free drawing
+  and sorting within one list are not handled.
 - Links inside closed menus, and controls scrolled away inside a scroll box, are offered only once a run is stuck on
   a page, and one level deep: a submenu inside a menu is not opened, nor a box scrolled away inside another box.
 - `done` is the model's judgement. Check what matters.

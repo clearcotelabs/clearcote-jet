@@ -578,7 +578,7 @@ MET = {
 MET_MIN = 0.8
 
 
-async def goal_met(goal, history, page):
+async def goal_met(goal, history, page, least=MET_MIN):
     """(did the steps reach the goal, usage, milliseconds)"""
     steps = [{k: h.get(k) for k in ("action", "row", "kind", "text", "page_changed", "url", "led_to", "downloaded", "result")
               if h.get(k) is not None} for h in history[-15:]]
@@ -592,7 +592,7 @@ async def goal_met(goal, history, page):
     started = time.perf_counter()
     result = await post_json(DECIDE_URL, decide_key(), body)
     answer = validate_choice(result["answers"].get("met", {}), MET)
-    return answer["probabilities"]["MET"] >= MET_MIN, result.get("usage", {}), round((time.perf_counter() - started) * 1000)
+    return answer["probabilities"]["MET"] >= least, result.get("usage", {}), round((time.perf_counter() - started) * 1000)
 
 
 def add_usage(total, usage):

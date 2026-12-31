@@ -108,8 +108,14 @@ def shape(text):
     return re.sub(r"\d+(?:[.,]\d+)*", "#", norm(text))
 
 
+BIN = re.compile(r"\b(?:trash|(?:recycle |rubbish )?bin|garbage|deleted?|prullenbak|papierkorb|corbeille|papelera|cestino|lixeira)\b", re.I)
+
+
 def irreversible(action):
     label = " ".join((action.get("label") or "").split())
+    if action.get("drag"):  # dropped on a bin or a "Delete" area: what is dragged says nothing about that
+        where = label.rsplit(" → ", 1)[-1]
+        return bool(BIN.search(where) or IRREVERSIBLE.search(where))
     return action.get("kind") == "click" and bool(IRREVERSIBLE.search(label)) and not LOOKS_AT.search(label)
 
 
