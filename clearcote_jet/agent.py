@@ -7,7 +7,7 @@ import time
 from playwright.async_api import Error as PlaywrightError
 
 from .browser import BrowserClosed, StalePage
-from .describe import (Quote, Said, best_list, end_lines, irreversible, needs_asking, pending_step, plain, same_control,
+from .describe import (Quote, Said, best_list, end_lines, irreversible, needs_asking, only_looks, pending_step, plain, same_control,
                        searchlike, target_info, why_asked)
 from .model import (MAX_RANKED_BLOCKS, NeedsInput, add_usage, answered, choose, estimate_usd, field_context, field_text,
                     page_view, rank_blocks, resolve, resolve_redirects, screen_anchor, split_chunks)
@@ -344,11 +344,13 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                 action, operation = more, "SCROLL_DOWN"
                 decision = {**decision, "action": action, "operation": operation}
             fallback = next((f for f in decision.get("fallback") or [] if f["probability"] >= FALLBACK_MIN
-                             and not _tried_here(f["action"], state, history) and not irreversible(f["action"])
+                             and not _tried_here(f["action"], state, history) and only_looks(f["action"])
                              and not _is_useless(f["action"], state, useless)), None) if operation == "BLOCKED" else None
             if fallback and _page_of(state["url"]) not in fell_back:
                 # BLOCKED while a click the model itself rated was never tried on this page (a row's menu next to a
-                # link that went nowhere, a pager): try that click once before giving up. Once per page.
+                # link that went nowhere, a pager): try that click once before giving up. Once per page, and only a
+                # click that looks: a guess never sends a form or changes a setting (2026-12-31: it played a wrong
+                # move in tic-tac-toe, 3 of 3, rated 0.13-0.15; good guesses rate no higher, so the score can't tell).
                 fell_back.add(_page_of(state["url"]))
                 action, operation = fallback["action"], "CLICK"
                 decision = {**decision, "action": action, "operation": operation,

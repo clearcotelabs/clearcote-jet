@@ -113,6 +113,21 @@ def irreversible(action):
     return action.get("kind") == "click" and bool(IRREVERSIBLE.search(label)) and not LOOKS_AT.search(label)
 
 
+# Buttons that change something though it can be undone: no click to take on a guess.
+CHANGES = re.compile(
+    r"\b(save|submit|add|create|apply|update|upload|download|upvote|vote|like|follow|join|log ?(?:in|out)|sign ?(?:in|up|out)|"
+    r"start|play|opslaan|toevoegen|aanmaken|toepassen|speichern|hinzufügen|erstellen|anwenden|enregistrer|ajouter|créer|"
+    r"appliquer|guardar|añadir|crear|aplicar|salvar|adicionar|criar|salva|aggiungi|crea|applica)\b", re.I)
+
+
+def only_looks(action):
+    """A click that can be tried on a guess: it opens or shows something (a link, a menu, a tab, a pager). Not one that
+    sends a form, ticks a choice or saves a file (`deed`, from the snapshot), nor a button named for a change."""
+    label = " ".join((action.get("label") or "").split())
+    return not (action.get("deed") or irreversible(action)
+                or (action.get("role") != "link" and CHANGES.search(label)))
+
+
 SEARCHLIKE = re.compile(r"\b(search|find|query|look ?up|filter|zoek\w*|such(?:e|en)|buscar|recherch\w*)\b", re.I)
 
 

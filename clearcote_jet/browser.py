@@ -648,8 +648,10 @@ class Session:
             return
         if action.get("covered") and frame is None:
             # Under a sticky header, a cookie bar or an ad strip: scroll it to the middle of the screen first.
+            if self.humanize:
+                await self._page_keys_to(page, node)
             delta = await self._eval(page, f"window.__ca?.centerDelta({node})")
-            if delta:
+            if delta and not await self._eval(page, f"window.__ca?.box({node}, 'click')"):
                 await page.mouse.wheel(0, delta)
                 await asyncio.sleep(0.3)
         if kind == "fill" and action.get("role") == "slider":
@@ -823,6 +825,34 @@ class Session:
             last = now
             await asyncio.sleep(0.1)
         return False
+
+    async def _page_keys_to(self, page, node):
+        """Come near a control screens away with End, or Page Down / Page Up, as a person does on a long list. The
+        humanized wheel takes 4-5 s for two or three screens, on every page of a list with its pager at the bottom
+        (2026-12-31). Only while no field or player has the keyboard; where the keys don't scroll the page, the wheel
+        does it."""
+        for _ in range(4):
+            at = await self._eval(page, f"(() => {{ const a = document.activeElement; return {{y: scrollY, vh: innerHeight, "
+                                        f"below: document.documentElement.scrollHeight - innerHeight - scrollY, "
+                                        f"delta: window.__ca?.centerDelta({node}), busy: !!a && (a.isContentEditable || "
+                                        f"a.matches('input,textarea,select,iframe,video,audio,object,embed,[role]'))}}; }})()")
+            if not at or at["busy"] or at["delta"] is None or abs(at["delta"]) < at["vh"] * 0.8:
+                return
+            if at["delta"] > 0 and at["below"] - at["delta"] < at["vh"] * 0.45:  # on screen once the page is at its end
+                await page.keyboard.press("End")
+            else:
+                for _ in range(min(12, max(1, round(abs(at["delta"]) / (at["vh"] * 0.875))))):
+                    await page.keyboard.press("PageDown" if at["delta"] > 0 else "PageUp")
+                    await asyncio.sleep(random.uniform(0.08, 0.18))
+            last = at["y"]
+            for _ in range(20):  # a smooth scroll: until it rests
+                await asyncio.sleep(0.05)
+                now = await self._eval(page, "scrollY")
+                if now == last and now != at["y"]:
+                    break
+                last = now
+            if last == at["y"]:
+                return
 
     async def _reveal(self, page, node):
         """Bring a control that is out of view back into view with the wheel, in flicks of up to three screens (as a
