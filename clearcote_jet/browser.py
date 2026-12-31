@@ -27,6 +27,7 @@ HERE = Path(__file__).parent
 SNAPSHOT_JS = (HERE / "snapshot.js").read_text(encoding="utf-8")
 MARKDOWN_JS = (HERE / "markdown.js").read_text(encoding="utf-8")
 LISTS_JS = (HERE / "lists.js").read_text(encoding="utf-8")
+ROWS_JS = (HERE / "rows.js").read_text(encoding="utf-8")
 EXTRACT_JS = (HERE / "extract.js").read_text(encoding="utf-8")  # %s: the list spec, as JSON
 CANDIDATES_JS = (HERE / "candidates.js").read_text(encoding="utf-8")  # %s: {row, max}, as JSON
 FIND_JS = (HERE / "find.js").read_text(encoding="utf-8")  # %s: the words, as JSON
@@ -314,6 +315,14 @@ class Session:
         page._ca_world = IsolatedWorld(page)
         page._ca_main, page._ca_frames, page._ca_oopif = None, {}, {}  # see _frames()
         page._ca_chooser = None
+        page._ca_files, page._ca_popups, page._ca_followed = [], [], None
+        page.on("download", lambda d: page._ca_files.append(d.suggested_filename))
+        page.on("popup", lambda p: page._ca_popups.append(p))
+        # Requests a step may be waiting on (a page, its data), while they are unanswered: see busy().
+        page._ca_busy = set()
+        page.on("request", lambda r: r.resource_type in ("document", "xhr", "fetch") and page._ca_busy.add(r))
+        for over in ("requestfinished", "requestfailed"):
+            page.on(over, page._ca_busy.discard)
         page.on("filechooser", lambda chooser: setattr(page, "_ca_chooser", chooser))
         return page
 
@@ -518,9 +527,11 @@ class Session:
         box of their own (main frame), after the controls a person can see.
 
         A menu link carries `menu`, the node of the control that opens its menu: act() opens it before clicking the
-        link. A control in a scroll box carries `panel`, the box: act() wheels over the box until it is in view.
+        link. A control in a scroll box carries `panel`, the box: act() wheels over the box until it is in view. On a
+        long page its section headings are offered too, with `jump`: act() goes there without clicking.
         """
-        entries = await self._eval(page, "window.__ca?.menus?.() ?? []") or []
+        entries = await self._eval(
+            page, "['menus', 'sections', 'cards', 'boxes'].flatMap(k => window.__ca?.[k]?.() ?? [])") or []
         n = sum(1 for a in state["actions"] if "node" in a)  # the page's controls, then scroll, find and wait
         offered = {(a.get("frame"), a["node"]) for a in state["actions"][:n]}
         entries = [e for e in entries if (None, e["node"]) not in offered]
@@ -576,6 +587,20 @@ class Session:
             if current and current["marker"] != state["marker"]:
                 return True
         return False
+
+    async def opened_tab(self, page):
+        """The tab the page opened since the last look, ready to be read, or None."""
+        tabs, page._ca_popups = [p for p in page._ca_popups if not p.is_closed()], []
+        if not tabs:
+            return None
+        with contextlib.suppress(PlaywrightError):
+            await tabs[-1].wait_for_load_state("domcontentloaded", timeout=10_000)
+        return None if tabs[-1].is_closed() or not tabs[-1].url.startswith("http") else self.adopt(tabs[-1])
+
+    @staticmethod
+    def busy(page):
+        """Is the page waiting for an answer: a page load, or data its scripts asked for?"""
+        return bool(getattr(page, "_ca_busy", None))
 
     async def fresh(self, page, state, action=None):
         self.last_diff = ""
@@ -643,9 +668,16 @@ class Session:
         if action.get("menu") is not None:
             await self._press_in_menu(page, int(action["menu"]), node, bool(action.get("menu_link")))
             return
-        if action.get("panel") is not None:
-            await self._press_in_panel(page, int(action["panel"]), node)
+        if action.get("jump"):  # a section's heading: go there, as a table-of-contents link would; nothing is clicked
+            await self._go_to(page, await self._eval(page, f"window.__ca?.place({node})"))
             return
+        if action.get("to_end"):
+            await self._to_end(page, node)
+            return
+        if action.get("panel") is not None:
+            await self._press_in_panel(page, int(action["panel"]), node, press=kind != "fill")
+            if kind != "fill":
+                return
         if action.get("covered") and frame is None:
             # Under a sticky header, a cookie bar or an ad strip: scroll it to the middle of the screen first.
             if self.humanize:
@@ -684,6 +716,9 @@ class Session:
             raise NeedsInput(label or "slider")
         target = float(number.group().replace(",", "."))
         target = min(max(target, plan["min"]), plan["max"])
+        if plan["step"] is None:
+            await self._set_drawn_slider(page, node, target, frame)
+            return
         steps = round((target - plan["min"]) / plan["step"])
         if steps > 200:
             # Hundreds of arrow presses take minutes: set it the way the slider's own drag does (value, then its input
@@ -695,6 +730,23 @@ class Session:
         await page.keyboard.press("Home")
         for _ in range(min(steps, 1000)):
             await page.keyboard.press("ArrowRight")
+            if self.humanize:
+                await asyncio.sleep(random.uniform(0.02, 0.06))
+
+    async def _set_drawn_slider(self, page, node, target, frame=None):
+        """A slider the site draws itself (role=slider): click it, see what one arrow press does, then press the rest."""
+        async def now():
+            return (await self._eval(page, f"window.__ca?.rangePlan({node})", frame) or {}).get("value")
+        await self._press(page, node, "click", frame)
+        before = await now()
+        key = "ArrowRight" if before is None or target >= before else "ArrowLeft"
+        await page.keyboard.press(key)
+        await asyncio.sleep(0.1)
+        after = await now()
+        if before is None or after is None or after == before:
+            return  # it does not answer to the keyboard: the loop sees that its value is not the one asked for
+        for _ in range(min(round((target - after) / (after - before)), 300) if (target - after) * (after - before) > 0 else 0):
+            await page.keyboard.press(key)
             if self.humanize:
                 await asyncio.sleep(random.uniform(0.02, 0.06))
 
@@ -782,7 +834,19 @@ class Session:
                 continue  # the menu closed on the way to the link: open it again
         raise StalePage("The menu did not open, or closed before its link could be clicked. Observe again.")
 
-    async def _press_in_panel(self, page, panel, node):
+    async def _to_end(self, page, node):
+        """Wheel over a scroll box until it goes no further (terms to be read before a button turns on)."""
+        for _ in range(FIND_FLICKS):
+            way = await self._eval(page, f"window.__ca?.panelPoint({node}, {node})")
+            if not way:
+                raise StalePage("The scroll box is gone, covered or out of view. Observe again.")
+            await page.mouse.move(way["x"], way["y"])
+            await page.mouse.wheel(0, 600)
+            await asyncio.sleep(0.2)
+            if await self._eval(page, f"window.__ca?.scrolled({node})") == way["at"]:
+                return
+
+    async def _press_in_panel(self, page, panel, node, press=True):
         """Click a control scrolled out of view inside a scroll box of its own (a phone menu's panel, a dialog's body,
         a side list): wheel over that box, as a person does, until the control is in view and still; then click it."""
         for _ in range(FIND_FLICKS):
@@ -799,7 +863,8 @@ class Session:
                 break  # the box goes no further
         if not await self._shows(page, node):
             raise StalePage("The control did not come into view in its scroll box. Observe again.")
-        await self._press(page, node)
+        if press:
+            await self._press(page, node)
 
     async def _point_at(self, page, node):
         """Rest the pointer on a control without pressing it (to open a menu that opens on hover). Near its middle, not
@@ -912,7 +977,13 @@ class Session:
         as a table-of-contents link would; otherwise the page is scrolled there in screen-sized flicks of the wheel.
         Words that are not on the page change nothing, which the loop then sees.
         """
-        place = await self._eval(page, FIND_JS % json.dumps(words or ""))
+        await self._go_to(page, await self._eval(page, FIND_JS % json.dumps(words or "")))
+
+    async def has_text(self, page, words):
+        """Are the words anywhere on the page, on screen or not?"""
+        return bool(await self._eval(page, FIND_JS % json.dumps(words or "")))
+
+    async def _go_to(self, page, place):
         if not place:
             return
         if place.get("id"):
@@ -927,6 +998,10 @@ class Session:
     async def lists(self, page):
         """Lists of results on the page, best first, each with a selector spec and its first rows (no model)."""
         return await self._eval(page, LISTS_JS) or []
+
+    async def rows(self, page):
+        """The page's groups of alike rows, longest first, in view or not: {name, text} (no model; see rank.py)."""
+        return await self._eval(page, ROWS_JS) or []
 
     async def extract(self, page, spec):
         """Rows of a list, read with a saved spec ({item, fields})."""
