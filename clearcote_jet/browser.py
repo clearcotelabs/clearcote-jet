@@ -531,19 +531,26 @@ class Session:
         long page its section headings are offered too, with `jump`: act() goes there without clicking.
         """
         entries = await self._eval(
-            page, "['menus', 'sections', 'cards', 'boxes'].flatMap(k => window.__ca?.[k]?.() ?? [])") or []
+            page, "['menus', 'sections', 'cards', 'boxes', 'gestures'].flatMap(k => window.__ca?.[k]?.() ?? [])") or []
         n = sum(1 for a in state["actions"] if "node" in a)  # the page's controls, then scroll, find and wait
         offered = {(a.get("frame"), a["node"]) for a in state["actions"][:n]}
         entries = [e for e in entries if (None, e["node"]) not in offered]
+        frames = dict(state.get("frames") or {})
+        for fid in frames:  # what an embedded frame holds outside its own view
+            found = [e for e in await self._eval(page, "window.__ca?.below?.() ?? []", fid) or [] if (fid, e["node"]) not in offered]
+            frames[fid] = {**frames[fid], "guards": {**(frames[fid].get("guards") or {}),
+                                                     **{str(e["node"]): e.pop("guard") for e in found}}}
+            entries += [{**e, "frame": fid} for e in found]
         if not entries:
             return state
         guards = dict(state.get("guards") or {})
         for e in entries:
-            guards[str(e["node"])] = e.pop("guard")  # fresh() compares it, as for any other control
+            if "guard" in e:
+                guards[str(e["node"])] = e.pop("guard")  # fresh() compares it, as for any other control
         actions = state["actions"][:n] + entries + state["actions"][n:]
         for i, a in enumerate(actions[:n + len(entries)]):
             a["id"] = f"e{i + 1}"
-        return {**state, "actions": actions, "guards": guards}
+        return {**state, "actions": actions, "guards": guards, "frames": frames}
 
     async def observe(self, page, after=None, menus=False):
         """The settled page. menus: also offer the links inside its closed menus (the agent asks when it is stuck)."""
@@ -662,6 +669,14 @@ class Session:
             await self._find(page, text)
             return
         node, frame = int(action["node"]), action.get("frame")
+        if action.get("drag"):
+            await self._drag(page, node, int(action["value"]))
+            return
+        if action.get("gesture"):
+            await self._press(page, node, gesture=action["gesture"])
+            return
+        if action.get("below"):
+            await self._wheel_frame(page, node, frame)
         if kind == "select":
             await self._select_from_list(page, node, action["value"], frame)
             return
@@ -774,7 +789,71 @@ class Session:
         return bool(box and await self._eval(page, f"window.__ca?.hit({node}, {x - box[0]}, {y - box[1]})", frame)
                     and (await self._reachable(page, frame, [(x, y)], box))[0])
 
-    async def _press(self, page, node, kind="click", frame=None):
+    async def _drag(self, page, node, to):
+        """Drag one element onto another with the mouse: press, move off a little (that starts the drag), go, let go."""
+        a = await self._eval(page, f"window.__ca?.box({node}, 'click')")
+        b = await self._eval(page, f"(() => {{ const e = window.__ca?.nodes.get({to}); if (!e?.isConnected) return null; "
+                                   "const r = e.getBoundingClientRect(); return {x: r.x + r.width / 2, "
+                                   "y: Math.min(Math.max(r.y + r.height * 0.7, r.y + 10), innerHeight - 10)}; })()")
+        if not a or not b:
+            raise StalePage("What to drag, or where to, is gone or covered. Observe again.")
+        x, y = a["x"] + a["width"] / 2, a["y"] + a["height"] / 2
+        await page.mouse.move(x, y)
+        await page.mouse.down()
+        try:
+            await asyncio.sleep(0.15)
+            await page.mouse.move(x + 8, y + 6)
+            await page.mouse.move(b["x"], b["y"], steps=12)
+            await page.mouse.move(b["x"] + 3, b["y"] + 2)
+            await asyncio.sleep(0.15)
+        finally:
+            await page.mouse.up()
+
+    async def dropped(self, page, action):
+        """Is what was dragged now in the place it was dragged to?"""
+        what = action["label"].removeprefix("Drag › ").rsplit(" → ", 1)[0]
+        return bool(await self._eval(page, f"(window.__ca?.nodes.get({int(action['value'])})?.innerText || '')"
+                                           f".replace(/\\s+/g, ' ').includes({json.dumps(what)})"))
+
+    async def _wheel_frame(self, page, node, frame):
+        """Wheel over an embedded frame until the control is inside its view."""
+        for _ in range(FIND_FLICKS):
+            if await self._eval(page, f"window.__ca?.box({node}, 'click')", frame):
+                return
+            delta = await self._eval(page, f"window.__ca?.centerDelta({node})", frame)
+            box = await self._frame_box(page, frame)
+            if not box or not delta:
+                break
+            view = await self._eval(page, "[innerWidth, innerHeight]")
+            x = (max(box[0], 0) + min(box[0] + box[2], view[0])) / 2
+            y = (max(box[1], 0) + min(box[1] + box[3], view[1])) / 2
+            await page.mouse.move(x, y)
+            await page.mouse.wheel(0, max(-600, min(600, delta)))
+            await asyncio.sleep(0.25)
+        raise StalePage("The control did not come into view in its frame. Observe again.")
+
+    async def press_live(self, page, action):
+        """Click a control the page keeps replacing (a list redrawn several times a second): each copy is found again by
+        its name, which must be the only one on the page. False: nothing was pressed."""
+        async def current():
+            state = await self._snapshot(page) or {}
+            same = [a for a in state.get("actions", []) if a.get("kind") == "click" and not a.get("frame")
+                    and a.get("role") == action.get("role") and a["label"] == action["label"]]
+            return await self._eval(page, f"window.__ca?.box({same[0]['node']}, 'click')") if len(same) == 1 else None
+        box = await current()
+        if not box:
+            return False
+        x, y = aim_point(box) if self.humanize else (box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+        await page.mouse.move(x, y)
+        for _ in range(8):  # the pointer rests where the control is: press right after seeing it there
+            now = await current()
+            if now and now["x"] <= x <= now["x"] + now["width"] and now["y"] <= y <= now["y"] + now["height"]:
+                await page.mouse.down()
+                await page.mouse.up()
+                return True
+        return False
+
+    async def _press(self, page, node, kind="click", frame=None, gesture=None):
         """Move to the element and press it: the one mouse path every click, field and dropdown goes through.
 
         A control inside an iframe is pressed at tab coordinates: its box in the frame, moved by the frame's position.
@@ -789,7 +868,8 @@ class Session:
             x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
             if frame and not await self._hits(page, node, x, y, frame):
                 raise StalePage("Target's frame is covered. Observe again.")
-            await page.mouse.click(x, y)
+            await page.mouse.click(x, y, button="right" if gesture == "rightclick" else "left",
+                                   click_count=2 if gesture == "dblclick" else 1)
             return
         # An aim point can land on an overlay inside the box (e.g. a search icon over an input's left edge).
         # Pick one that actually hits the node before spending a mouse move on it.
@@ -803,9 +883,11 @@ class Session:
         # The move takes hundreds of ms; the page may have shifted. Re-hit-test before pressing.
         if not await self._hits(page, node, x, y, frame):
             raise StalePage("Target moved or became covered during the approach.")
-        await page.mouse.down()
-        await asyncio.sleep(random.uniform(0.06, 0.14))  # a finger holds the button for a moment
-        await page.mouse.up()
+        button = "right" if gesture == "rightclick" else "left"
+        for n in range(1, 3 if gesture == "dblclick" else 2):
+            await page.mouse.down(button=button, click_count=n)
+            await asyncio.sleep(random.uniform(0.06, 0.14))  # a finger holds the button for a moment
+            await page.mouse.up(button=button, click_count=n)
 
     async def _press_in_menu(self, page, trigger, node, menu_link=False, attempts=3):
         """Click a link inside a closed menu the way a person does: point at the menu (most navigation menus open on
@@ -998,6 +1080,22 @@ class Session:
     async def lists(self, page):
         """Lists of results on the page, best first, each with a selector spec and its first rows (no model)."""
         return await self._eval(page, LISTS_JS) or []
+
+    async def main_price(self, page):
+        """The price a product page is about: the largest one on it that is not struck through. "" without one."""
+        return await self._eval(page, r"""(() => { try {
+          const money = /[$€£¥₹₽₺₩]|\b(?:EUR|USD|GBP|CHF|PLN|SEK|NOK|DKK|CZK|INR|JPY|AUD|CAD)\b/;
+          let best = null, size = 0, n;
+          const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+          for (let left = 20000; left-- && (n = walk.nextNode());) {
+            if (!money.test(n.data)) continue;
+            const e = n.parentElement, box = e.closest('p,div,li,td,section') || e;
+            if (!e.getClientRects().length || e.closest('nav,header,footer,del,s,strike,script,style')) continue;
+            const t = (box.innerText || '').length < 60 ? box.innerText : e.innerText, s = parseFloat(getComputedStyle(e).fontSize);
+            if (/[1-9]/.test(t) && s > size) { best = t; size = s; }
+          }
+          return (best || '').replace(/\s+/g, ' ').slice(0, 80);
+        } catch (e) { return ''; } })()""") or ""
 
     async def rows(self, page):
         """The page's groups of alike rows, longest first, in view or not: {name, text} (no model; see rank.py)."""

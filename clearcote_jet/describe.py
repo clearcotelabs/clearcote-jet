@@ -136,7 +136,7 @@ def only_looks(action):
     """A click that can be tried on a guess: it opens or shows something (a link, a menu, a tab, a pager). Not one that
     sends a form, ticks a choice or saves a file (`deed`, from the snapshot), nor a button named for a change."""
     label = " ".join((action.get("label") or "").split())
-    if action.get("deed") or irreversible(action):
+    if action.get("deed") or action.get("drag") or action.get("gesture") or irreversible(action):
         return False
     if action.get("jump") or action.get("to_end"):
         return True

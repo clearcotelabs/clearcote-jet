@@ -352,6 +352,67 @@
     }
     return out;
   };
+  // What takes more than a plain click, for a stuck run: dragging a card to another column (offered like a dropdown:
+  // the card, and where it can go), and a double or right click where the page says that is how it works.
+  cache.gestures=()=>{
+    const out=[], short=(e,n=60)=>(e.getAttribute('aria-label')||e.innerText||'').replace(/\s+/g,' ').trim().slice(0,n);
+    const onScreen=e=>{ const r=e.getBoundingClientRect(), x=r.x+r.width/2, y=r.y+Math.min(r.height/2,60);
+      return r.width>6 && r.height>6 && x>0 && x<innerWidth && y>0 && y<innerHeight; };
+    for (const e of deepAll('[draggable="true"],[aria-roledescription*="drag" i],[aria-roledescription*="sortable" i]')) {
+      if (out.length>=120) break;
+      if (!visible(e) || !onScreen(e) || !short(e)) continue;
+      // its column: the nearest ancestor with a neighbour of the same kind that has a name of its own
+      let column=null, others=[];
+      for (let p=e.parentElement; p && p!==document.body && !others.length; p=p.parentElement) {
+        others=[...(p.parentElement?.children||[])].filter(s=>s!==p && s.tagName===p.tagName &&
+          (s.classList[0]||'')===(p.classList[0]||'') && visible(s) && onScreen(s) &&
+          (s.getAttribute('aria-label') || s.querySelector('h1,h2,h3,h4,h5,h6,[role="heading"],header')));
+        if (others.length) column=p;
+      }
+      if (!column) continue;
+      for (const to of others) {
+        const head=to.getAttribute('aria-label') || short(to.querySelector('h1,h2,h3,h4,h5,h6,[role="heading"],header'));
+        out.push({node:identity(e),role:'draggable',kind:'select',drag:true,value:String(identity(to)),current_value:'',
+          label:'Drag › '+short(e)+' → '+head.replace(/\s+/g,' ').trim(),guard:JSON.stringify(cache.guard(e))});
+      }
+    }
+    const said=document.body.innerText.slice(0,20000);
+    const ways=[['dblclick','Double-click','[ondblclick]',/double[- ]?click|dubbelklik|doppelklick|doble clic|double[- ]clic/i],
+      ['rightclick','Right-click','[oncontextmenu]',/right[- ]?click|rechtsklik|rechtermuisknop|rechtsklick|clic droit|clic derecho/i]];
+    for (const [gesture,word,own,hint] of ways) {
+      const told=hint.test(said);
+      let n=0;
+      for (const e of deepAll(told ? own+',li,td,span,div,p,a[href],img' : own)) {
+        if (n>=40) break;
+        if (!visible(e) || !onScreen(e) || e===document.body) continue;
+        const t=short(e,81);
+        // the innermost element with its text: a row's own words, not the list around it
+        if (!t || t.length>80 || hint.test(t) || (!e.matches(own) && [...e.children].some(c=>short(c,81)===t))) continue;
+        if (!e.matches(own) && e.querySelector('li,td,div,p')) continue;
+        out.push({node:identity(e),role:'item',kind:'click',value:'',gesture,label:word+' › '+t,
+          guard:JSON.stringify(cache.guard(e))});
+        n++;
+      }
+    }
+    return out;
+  };
+  // Controls of this document above or below its view. Asked of an embedded frame only: it scrolls on its own, and the
+  // page around it has no way to bring them in (act() wheels over the frame).
+  cache.below=()=>{
+    const out=[];
+    for (const e of deepAll(selector)) {
+      if (out.length>=60) break;
+      if (!safe(e) || !visible(e) || e.matches(':disabled') || e.closest('[aria-disabled="true"]')) continue;
+      const r=e.getBoundingClientRect(), rname=role(e), y=r.y+r.height/2;
+      if (!rname || !r.width || !r.height || (y>=0 && y<innerHeight) || e.tagName==='SELECT') continue;
+      const label=name(e).replace(/\s+/g,' ').trim();
+      if (!label) continue;
+      const field=['textbox','searchbox','spinbutton'].includes(rname) && !e.readOnly;
+      out.push({node:identity(e),role:rname,kind:field ? 'fill' : 'click',below:true,label:label.slice(0,200),
+        value:!field || secret(e) ? '' : String(e.value ?? ''),guard:JSON.stringify(cache.guard(e))});
+    }
+    return out;
+  };
   // The section headings of a long page that are not on this screen, for a run that is stuck: the goal's own words may
   // not be the heading's ("getting sick" / "Falling ill"), so a jump to words from the goal finds nothing.
   cache.sections=()=>{
@@ -706,7 +767,7 @@
     }
   }
   const omitted_actions=Math.max(0,actions.length-250);
-  actions.splice(250);
+  const rest=actions.splice(250).slice(0,1000); // the loop offers those the goal speaks of (agent.py)
   actions.forEach((a,i)=>a.id='e'+(i+1));
   if (scrollY+innerHeight<height-2) actions.push({id:'scroll_down',kind:'scroll',label:'Scroll down',delta:560});
   if (scrollY>0) actions.push({id:'scroll_up',kind:'scroll',label:'Scroll up',delta:-560});
@@ -715,5 +776,5 @@
     label:'Jump to words from the goal on this long page (a section, heading or item further away)'});
   actions.push({id:'wait',kind:'wait',label:'Wait for the page to update'});
   return {url:location.href,title:document.title,ready:document.readyState,text,scroll:{y:scrollY,height,vh:innerHeight},
-    actions,marker:JSON.stringify(marker),page_key:JSON.stringify(page_key),guards,omitted_actions};
+    actions,marker:JSON.stringify(marker),page_key:JSON.stringify(page_key),guards,omitted_actions,...(rest.length ? {rest} : {})};
 })()
