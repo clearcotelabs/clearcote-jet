@@ -14,11 +14,11 @@ def rows(*pairs):
 
 def test_a_list_is_sorted_by_what_the_goal_ranks_by():
     tents = rows(("Alder", "€189"), ("Iris", "€ 89,50"), ("Kelp", "€1.095,00"))
-    assert rank.ranking("Open the cheapest tent", [tents]).startswith("3 items, lowest price first: Iris (€ 89,50); Alder")
-    assert "highest price first: Kelp" in rank.ranking("Open the most expensive tent", [tents])
+    assert rank.ranking("Open the cheapest tent", [tents])[0].startswith("3 items, lowest price first: Iris (€ 89,50); Alder")
+    assert "highest price first: Kelp" in rank.ranking("Open the most expensive tent", [tents])[0]
     dated = rows(("a", "3 November 2026"), ("b", "Dec 19, 2026"), ("c", "2026-09-28"))
-    assert "newest first: b" in rank.ranking("Open the most recent invoice", [dated])
-    assert "best rating first: y" in rank.ranking("the best rated campsite", [rows(("x", "4.3 stars"), ("y", "4,8 / 5"), ("z", "4.6 stars"))])
+    assert "newest first: b" in rank.ranking("Open the most recent invoice", [dated])[0]
+    assert "best rating first: y" in rank.ranking("the best rated campsite", [rows(("x", "4.3 stars"), ("y", "4,8 / 5"), ("z", "4.6 stars"))])[0]
 
 
 @pytest.mark.parametrize("goal,groups", [
@@ -34,6 +34,12 @@ def test_no_order_is_given_where_there_is_none(goal, groups):
 @pytest.mark.parametrize("text,value", [("1.299,00", 1299), ("1,299.00", 1299), ("989,50", 989.5), ("1.049", 1049), ("99.5", 99.5)])
 def test_prices_are_read_in_both_notations(text, value):
     assert rank.number(text) == value
+
+
+def test_the_item_clicked_is_found_in_the_list():
+    names = ["The Road to Little Dribbling: Adventures", "Elm 1"]
+    assert rank.same_item("The Road to Little ...", names) == names[0] and rank.same_item("Elm 1", names) == "Elm 1"
+    assert rank.same_item("Travel", names) is None and rank.same_item("Elm", names) is None
 
 
 def test_names_in_a_goal():
@@ -81,8 +87,9 @@ def test_controls_with_the_same_label_name_their_row():
 @pytest.mark.parametrize("p,met", [(0.95, True), (0.6, False)])
 def test_a_blocked_run_is_done_only_when_the_answer_is_sure(monkeypatch, p, met):
     async def post(url, key, body):
+        assert body["state"]["sorted_list"] == "Iris first"
         return {"answers": {"met": {"choice": "MET", "probabilities": {"MET": p, "NOT_MET": 1 - p}, "confidence": p}}, "usage": {}}
     monkeypatch.setattr(model, "post_json", post)
     monkeypatch.setattr(model, "decide_key", lambda: "k")
-    got, _, _ = asyncio.run(model.goal_met("Open it", [{"action": "Open", "kind": "click"}], {"url": "u", "title": "t", "text": "x"}))
+    got, _, _ = asyncio.run(model.goal_met("Open it", [{"action": "Open", "kind": "click"}], {"url": "u", "title": "t", "text": "x", "ranking": "Iris first"}))
     assert got is met

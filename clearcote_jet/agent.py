@@ -12,7 +12,7 @@ from .describe import (Quote, Said, best_list, end_lines, irreversible, needs_as
 from .model import (MAX_RANKED_BLOCKS, NeedsInput, add_usage, answered, choose, estimate_usd, field_context, field_text, goal_met,
                     page_view, rank_blocks, resolve, resolve_redirects, screen_anchor, split_chunks)
 from .questions import MAX_SCROLL_STREAK, MAX_STEPS, MENU_SCROLL_STREAK
-from .rank import ranks_by, ranking
+from .rank import ranking, ranks_by, same_item
 from .shortcut import find_shortcut
 from .slots import SECRETS, SLOT, MissingValue, Values, each_string, slots, token
 
@@ -337,7 +337,8 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
     counter = None  # the number the last click on a + or - button moved: see _counted
     asked_met = set()  # page states where a BLOCKED was already asked whether the goal is reached
     sought = {}  # name -> how many pages it was looked up on, further down, before turning to the next page
-    ranked = None  # (page, line) of the last list that could be sorted; kept on the pages opened from it
+    picked = {}  # page of an item -> (the list it was opened from, its name there)
+    ranked = None  # (page, line, first names) of the last list that could be sorted; kept on the pages opened from it
 
     async def look(after=None):
         nonlocal ranked
@@ -346,13 +347,23 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
         else:
             state = await session.observe(page, after=after)
         if ranks:
-            line = ranking(goal, await session.rows(page))
-            if line:
-                ranked = (_page_of(state["url"]), line)
-            if ranked:
-                here = ranked[0] == _page_of(state["url"])
-                state = {**state, "ranking": ("The whole list on this page, on screen or not: " if here
-                                              else f"The list seen on {ranked[0]}: ") + ranked[1]}
+            here = _page_of(state["url"])
+            step = history[-1] if history else None
+            if (ranked and here != ranked[0] and step and step["kind"] == "click" and _page_of(step["url"]) == ranked[0]
+                    and (item := same_item(step["action"], ranked[2]))):
+                picked[here] = (ranked, item)
+            if here in picked:
+                # An item opened from the list: a shop shows other lists on it ("recently viewed", without this item),
+                # which made the right one look wrong (2026-12-31: the cheapest travel book, 7 of 7).
+                ranked, item = picked[here]
+                fact = f"This page is {item!r}, opened from the list on {ranked[0]}: {ranked[1]}"
+            else:
+                if found := ranking(goal, await session.rows(page)):
+                    ranked = (here, *found)
+                fact = ranked and ("The whole list on this page, on screen or not: " if here == ranked[0]
+                                   else f"The list seen on {ranked[0]}: ") + ranked[1]
+            if fact:
+                state = {**state, "ranking": fact}
         extra = list(keys)
         last = history[-1] if history else None
         if last and last["kind"] == "fill" and searchlike(last) and not any(k["key"] == "Enter" for k in keys):

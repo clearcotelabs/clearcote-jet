@@ -74,7 +74,7 @@ def value(kind, text):
 
 
 def ranking(goal, groups):
-    """The order of the first group of rows that can be sorted, as one line, or None."""
+    """The order of the first group of rows that can be sorted: (one line, the first names in it), or None."""
     ask = ranks_by(goal)
     return next(filter(None, (_sorted(rows, *ask) for rows in groups)), None) if ask else None
 
@@ -87,4 +87,15 @@ def _sorted(rows, kind, top):
     got.sort(key=lambda g: g[0][0], reverse=top)
     order = {"price": ("lowest price first", "highest price first"), "rating": ("", "best rating first"),
              "date": ("oldest first", "newest first")}[kind][top]
-    return f"{len(rows)} items, {order}: " + "; ".join(f"{name} ({v[1]})" for v, name in got[:SHOWN])
+    first = got[:SHOWN]
+    return f"{len(rows)} items, {order}: " + "; ".join(f"{name} ({v[1]})" for v, name in first), [name for _, name in first]
+
+
+def same_item(label, names):
+    """Which of `names` a clicked control stands for: the same text, or one cut short ("The Road to Little ...")."""
+    said = " ".join((label or "").lower().split()).rstrip(". …")
+    for name in names:
+        full = " ".join(name.lower().split())
+        if said and (said == full or (min(len(said), len(full)) >= 8 and (full.startswith(said) or said.startswith(full)))):
+            return name
+    return None
