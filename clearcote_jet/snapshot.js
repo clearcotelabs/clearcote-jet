@@ -90,8 +90,8 @@
       e.getAttribute('title') || e.getAttribute('placeholder') || '';
   };
   const roles=['button','link','checkbox','radio','switch','tab','menuitem','menuitemradio',
-    'option','gridcell','combobox','textbox','searchbox','spinbutton'];
-  const selector='a[href],button,input,textarea,select,summary,[contenteditable="true"],'+
+    'option','gridcell','combobox','textbox','searchbox','spinbutton','slider'];
+  const selector='a[href],button,input,textarea,select,summary,[contenteditable="true"],[contenteditable=""],[contenteditable="plaintext-only"],'+
     roles.map(role=>'[role="'+role+'"]').join(',');
   const DATES=['date','time','datetime-local','month']; // native pickers: typed into, see setDate
   const clickable=new WeakSet(); // elements with no role that look clickable (see below): buttons to the model
@@ -174,7 +174,8 @@
   // the page does not (and a page under an open phone menu often cannot scroll at all). Named by the group they are
   // in: the last control expanded before them in the box ("Docs" in an open phone menu), else the box's own label.
   const clipped=limit=>{
-    const out=[], clickable=['link','menuitem','button','option','tab','checkbox','radio','switch'], memo=new Map();
+    const out=[], memo=new Map(), clickable=['link','menuitem','button','option','tab','checkbox','radio','switch'],
+      fields=['textbox','searchbox','spinbutton'];
     const boxFrom=p=>{ // scroller(), remembered per element: a page has many controls under the same ancestors
       if (!p || p===document.body || p===document.documentElement) return null;
       if (!memo.has(p)) {
@@ -187,7 +188,7 @@
     for (const e of deepAll(selector)) {
       if (out.length>=limit) break;
       if (!safe(e) || e.matches(':disabled') || e.closest('[aria-disabled="true"]') || !visible(e)) continue;
-      const rname=role(e), p=rname && clickable.includes(rname) && boxFrom(e.parentElement), v=p && visible(p) && view(p);
+      const rname=role(e), p=rname && (clickable.includes(rname) || fields.includes(rname)) && !e.readOnly && boxFrom(e.parentElement), v=p && visible(p) && view(p);
       if (!v) continue;
       const r=e.getBoundingClientRect();
       if (!r.width || !r.height || (r.top>=v.top-1 && r.bottom<=v.bottom+1 && r.left>=v.left-1 && r.right<=v.right+1)) continue;
@@ -199,7 +200,9 @@
       const own=p.getAttribute('aria-label') ||
         (p.getAttribute('aria-labelledby')||'').split(/\s+/).filter(Boolean).map(id=>name(byId(p,id))).join(' ');
       const where=((group && name(group)) || own || 'Scroll box').replace(/\s+/g,' ').trim().slice(0,60);
-      out.push({node:identity(e),role:rname,kind:'click',value:'',panel:identity(p),
+      const field=fields.includes(rname);
+      out.push({node:identity(e),role:rname,kind:field ? 'fill' : 'click',panel:identity(p),
+        value:!field || secret(e) ? '' : String(e.value ?? e.innerText ?? ''),
         label:(where+' › '+label).slice(0,200),guard:JSON.stringify(cache.guard(e))});
     }
     return out;
@@ -227,8 +230,11 @@
   };
   cache.rangePlan=id=>{
     const e=cache.nodes.get(id);
-    if (!e?.isConnected || e.type!=='range') return null;
     const n=v=>{ const f=parseFloat(v); return Number.isFinite(f) ? f : null; };
+    if (e?.isConnected && e.type!=='range' && e.getAttribute('role')==='slider') // drawn by the site: no step to read
+      return {min:n(e.getAttribute('aria-valuemin')) ?? 0,max:n(e.getAttribute('aria-valuemax')) ?? 100,step:null,
+        value:n(e.getAttribute('aria-valuenow'))};
+    if (!e?.isConnected || e.type!=='range') return null;
     const min=n(e.min) ?? 0, max=n(e.max) ?? 100, step=e.step==='any' ? 1 : (n(e.step) || 1);
     return {min,max,step,value:n(e.value) ?? min};
   };
@@ -311,6 +317,63 @@
       }
     }
     return out;
+  };
+  // Things that can be clicked and do not say so: a card or a row in the page's own flow whose pointer cursor is the
+  // only sign. Page furniture far more often than controls, so they are offered only to a run that is stuck.
+  cache.cards=()=>{
+    const out=[];
+    let scanned=0;
+    for (const e of deepAll('div,li,span,article,section,td,tr,p,b,strong,img')) {
+      if (++scanned>6000 || out.length>=40) break;
+      if (getComputedStyle(e).cursor!=='pointer' || !visible(e)) continue;
+      if (e.parentElement && getComputedStyle(e.parentElement).cursor==='pointer') continue; // the outermost one
+      if (e.closest(selector) || e.querySelector(selector) || e.closest('label')) continue;
+      const r=e.getBoundingClientRect(), x=r.x+r.width/2, y=r.y+r.height/2;
+      if (r.width<6 || r.height<6 || r.width*r.height>innerWidth*innerHeight/2 || x<0 || x>=innerWidth) continue;
+      if (y>=0 && y<innerHeight && !e.contains(deepPoint(x,y))) continue;
+      const label=(e.getAttribute('aria-label')||e.innerText||e.getAttribute('alt')||'').replace(/\s+/g,' ').trim();
+      if (!label || label.length>160) continue;
+      clickable.add(e);
+      out.push({node:identity(e),role:'button',kind:'click',value:'',covered:true,card:true,label,
+        guard:JSON.stringify(cache.guard(e))});
+    }
+    return out;
+  };
+  // Scroll boxes of their own that are not at their end (terms to read before "I agree" turns on), for a stuck run.
+  cache.boxes=()=>{
+    const out=[];
+    for (const e of deepAll('div,section,article,ul,main,pre')) {
+      if (out.length>=6) break;
+      if (e.scrollHeight<e.clientHeight+40 || e.clientHeight<60 || !/(auto|scroll)/.test(getComputedStyle(e).overflowY)) continue;
+      if (e.scrollTop+e.clientHeight>=e.scrollHeight-2 || !visible(e) || !view(e)) continue;
+      const about=(e.getAttribute('aria-label')||e.innerText||'').replace(/\s+/g,' ').trim().slice(0,50);
+      out.push({node:identity(e),role:'region',kind:'click',value:'',to_end:true,
+        label:'Scroll to the end of the box › '+about,guard:JSON.stringify(cache.guard(e))});
+    }
+    return out;
+  };
+  // The section headings of a long page that are not on this screen, for a run that is stuck: the goal's own words may
+  // not be the heading's ("getting sick" / "Falling ill"), so a jump to words from the goal finds nothing.
+  cache.sections=()=>{
+    if (document.documentElement.scrollHeight<innerHeight*2.5) return [];
+    const out=[];
+    for (const e of deepAll('h1,h2,h3,h4,h5,h6,[role="heading"]')) {
+      if (!visible(e) || e.closest('nav,header,footer,aside,a,button')) continue;
+      const r=e.getBoundingClientRect();
+      if (!r.height || (r.top>=0 && r.bottom<=innerHeight)) continue;
+      const label=(e.innerText||'').replace(/\s+/g,' ').trim().slice(0,120);
+      if (!label) continue;
+      out.push({node:identity(e),role:'heading',kind:'click',value:'',jump:true,label:'Go to section › '+label,
+        guard:JSON.stringify(cache.guard(e))});
+      if (out.length>=60) break;
+    }
+    return out;
+  };
+  cache.place=id=>{
+    const e=cache.nodes.get(id);
+    if (!e?.isConnected) return null;
+    const own=e.id || e.querySelector('[id]')?.id || null;
+    return {y:e.getBoundingClientRect().top+scrollY,id:own,vh:innerHeight};
   };
   // Where the pointer goes first on its way from a menu's trigger to a link in the open menu: straight down from the
   // trigger, inside the menu's panel, to the link's row; then across to the link. A person moves like that, and it

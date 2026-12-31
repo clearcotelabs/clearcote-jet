@@ -120,12 +120,31 @@ CHANGES = re.compile(
     r"appliquer|guardar|añadir|crear|aplicar|salvar|adicionar|criar|salva|aggiungi|crea|applica)\b", re.I)
 
 
+# What a button that only shows something is called. A button's name is all there is to go by when it is not a link, a tab
+# or a menu: a square of a game board or "Pay" is an ordinary button too.
+LOOKS = re.compile(
+    r"\b(more|menu|show|view|see|open|details?|next|previous|prev|expand|options|actions|search|find|filter|sort|close|back|"
+    r"all|info|help|read|browse|list|settings|toggle navigation|meer|menu|toon|bekijk|volgende|vorige|zoek\w*|mehr|anzeigen|"
+    r"weiter|zurück|such\w*|voir|plus|suivant|retour|recherch\w*|ver|más|siguiente|buscar|mostra|avanti|mais|próxim[oa])\b|"
+    r"^[^\w]*$|[▼▾▿⌄]", re.I)
+# Links that do something when followed: the few names for it that sites use on a plain link.
+LINK_ACTS = re.compile(r"^\W*(log ?out|sign ?out|log ?off|add to|remove|pause|resume|like|follow|unfollow|(?:up|down)?vote|buy|pay|"
+                       r"order now|unsubscribe|subscribe|leave|quit|uitloggen|abmelden|déconnexion|cerrar sesión)\b", re.I)
+
+
 def only_looks(action):
     """A click that can be tried on a guess: it opens or shows something (a link, a menu, a tab, a pager). Not one that
     sends a form, ticks a choice or saves a file (`deed`, from the snapshot), nor a button named for a change."""
     label = " ".join((action.get("label") or "").split())
-    return not (action.get("deed") or irreversible(action)
-                or (action.get("role") != "link" and CHANGES.search(label)))
+    if action.get("deed") or irreversible(action):
+        return False
+    if action.get("jump") or action.get("to_end"):
+        return True
+    if action.get("role") == "link":
+        return not LINK_ACTS.search(label.split(" › ")[-1])
+    if CHANGES.search(label):
+        return False
+    return action.get("role") != "button" or "expanded" in action or bool(LOOKS.search(label))
 
 
 SEARCHLIKE = re.compile(r"\b(search|find|query|look ?up|filter|zoek\w*|such(?:e|en)|buscar|recherch\w*)\b", re.I)

@@ -32,7 +32,7 @@ def test_only_clicks_that_look_can_be_guessed(chromium):
         clicks = [a for a in (await session.observe(page))["actions"] if a["kind"] == "click" and "node" in a]
         return {a["label"]: only_looks(a) for a in clicks if not a["label"].startswith("Open ")}
     assert asyncio.run(on_page(chromium, PAGE, work)) == {
-        "bottom right: empty": False, "Done here": False, "Go": True, "Find it": True, "Invoice 2": False,
+        "bottom right: empty": False, "Done here": False, "Go": False, "Find it": True, "Invoice 2": False,
         "Add-ons guide": True, "Weekly mail": False, "Alerts": False, "Row actions": True, "Save draft": False,
         "Pay now": False}
 

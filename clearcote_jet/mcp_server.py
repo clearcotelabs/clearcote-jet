@@ -568,6 +568,14 @@ async def browse(goal: str, ctx: Context, url: str | None = None, tab_id: str | 
                                               on_step=report, confirm=confirm, said=True)
             else:
                 result = await run(session, goal, page=tab.page, on_step=report, confirm=confirm, said=True)
+            for _ in range(60):  # up to 3 s for a tab the page opened to get its id
+                if not browser._adopting:
+                    break
+                await asyncio.sleep(0.05)
+            now = tab.page
+            while getattr(now, "_ca_followed", None) is not None:  # the task went on in a tab the page opened
+                now = now._ca_followed
+            tab_id, tab = next(((i, t) for i, t in browser.tabs.items() if t.page is now), (tab_id, tab))
             if session.is_gone(tab.page):  # closed or crashed mid-task: don't hand back a dead tab
                 return _format(None, result)
             reply = _format(tab_id, result)
