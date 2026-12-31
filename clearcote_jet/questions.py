@@ -69,6 +69,11 @@ and current value). Choose the complete value this field needs and nothing more:
 a search query without "Search for", the whole date or time for a date or time field. A value that recent_actions show was already typed into another field belongs
 to that field. Choose NONE if the goal contains no value for this field."""
 
+# A long goal has too many word groups to offer at once: first the part that holds the value, then the value in it.
+GOAL_WHERE = """The goal is split into parts. Choose the part that contains the value to type into the selected field
+(`field` in state: its label, role and current value). A part may use other words than the label ("based at" for a
+street or a city). Choose NONE if no part contains a value for this field."""
+
 GOAL_FIND = """Choose the exact words from the goal to look for on this long page: the name of the section, heading or
 item the goal wants to reach ("404 Not Found", not "the section that defines 404 Not Found"). Choose NONE if the goal
 names no such place."""

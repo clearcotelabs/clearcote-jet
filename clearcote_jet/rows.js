@@ -1,4 +1,4 @@
-// Every group of three or more alike siblings outside the page's navigation, whole: also rows scrolled out of view,
+// {title: the heading above it, rows} for every group of three or more alike siblings outside the page's navigation, whole: also rows scrolled out of view,
 // which the decision model does not see. For each row its name and the rest of its text without struck-through old
 // prices. rank.py keeps the group whose rows can be sorted. Only reads. Must never throw.
 (() => {
@@ -21,6 +21,12 @@
       const titled = n.getAttribute('title') || (n.querySelector('a[title]') || {title: ''}).title;
       return {name: clean(titled || n.textContent).slice(0, 80), text: clean(read(r, n)).slice(0, 400)};
     };
+    const heads = [...document.querySelectorAll('h1,h2,h3,h4,h5,h6')];
+    const above = e => {
+      let last = null;
+      for (const h of heads) if (h.compareDocumentPosition(e) & Node.DOCUMENT_POSITION_FOLLOWING && !h.contains(e)) last = h;
+      return clean(last && last.textContent).slice(0, 80);
+    };
     const groups = [];
     let left = 4000;
     for (const parent of document.body.querySelectorAll('*')) {
@@ -35,9 +41,9 @@
         const seen = all.length < 3 ? [] : all.filter(r => r.getClientRects().length && /\d/.test(r.textContent)).slice(0, 300);
         if (seen.length < 3) continue;
         const rows = seen.map(row).filter(r => r && r.name);
-        if (rows.length >= 3) groups.push(rows);
+        if (rows.length >= 3) groups.push({title: above(parent), rows});
       }
     }
-    return groups.sort((a, b) => b.length - a.length).slice(0, 8);
+    return groups.sort((a, b) => b.rows.length - a.rows.length).slice(0, 8);
   } catch (e) { return []; }
 })()

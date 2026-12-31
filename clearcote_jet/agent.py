@@ -12,7 +12,7 @@ from .describe import (Quote, Said, best_list, end_lines, irreversible, needs_as
 from .model import (MAX_RANKED_BLOCKS, NeedsInput, add_usage, answered, choose, estimate_usd, field_context, field_text, goal_met,
                     page_view, rank_blocks, resolve, resolve_redirects, screen_anchor, split_chunks)
 from .questions import MAX_SCROLL_STREAK, MAX_STEPS, MENU_SCROLL_STREAK
-from .rank import ranking, ranks_by, same_item
+from .rank import opened, ranking, ranks_by, same_item, value
 from .shortcut import find_shortcut
 from .slots import SECRETS, SLOT, MissingValue, Values, each_string, slots, token
 
@@ -37,7 +37,21 @@ MAX_ANSWER_CHECKS = 3  # per run, and at most once per page: each is one text-mo
 def _hidden(action):
     """A control offered only when the run is stuck: a link in a closed menu, or one scrolled away in a scroll box."""
     return action.get("menu") is not None or action.get("panel") is not None or any(
-        action.get(k) for k in ("jump", "card", "to_end"))
+        action.get(k) for k in ("jump", "card", "to_end", "drag", "gesture", "below"))
+
+
+def _with_named(state, goal):
+    """`state` with the controls past the first 250 on screen that the goal speaks of: every word of theirs is in it."""
+    rest = state.get("rest")
+    if not rest:
+        return state
+    said = set(re.findall(r"\w+", goal.lower()))
+    named = [a for a in rest if (w := re.findall(r"\w+", a["label"].lower())) and said.issuperset(w)][:30]
+    actions = state["actions"]
+    n = sum(1 for a in actions if "node" in a)
+    actions = actions[:n - len(named)] + named + actions[n:] if named else actions
+    return {**{k: v for k, v in state.items() if k != "rest"},
+            "actions": [{**a, "id": f"e{i + 1}"} if "node" in a else a for i, a in enumerate(actions)]}
 
 
 def goal_names(goal):
@@ -338,6 +352,8 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
     asked_met = set()  # page states where a BLOCKED was already asked whether the goal is reached
     sought = {}  # name -> how many pages it was looked up on, further down, before turning to the next page
     picked = {}  # page of an item -> (the list it was opened from, its name there)
+    seen, returned = {}, set()  # page -> (title, value) of what was opened to compare; pages gone back to for it
+    redrawn = {}  # (page, label) -> times a click came too late because the page had replaced the control
     ranked = None  # (page, line, first names) of the last list that could be sorted; kept on the pages opened from it
 
     async def look(after=None):
@@ -346,6 +362,7 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
             state = await session.observe(page, after=after, menus=True)
         else:
             state = await session.observe(page, after=after)
+        state = _with_named(state, goal)
         if ranks:
             here = _page_of(state["url"])
             step = history[-1] if history else None
@@ -362,14 +379,25 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                     ranked = (here, *found)
                 fact = ranked and ("The whole list on this page, on screen or not: " if here == ranked[0]
                                    else f"The list seen on {ranked[0]}: ") + ranked[1]
+            if not ranked and step and here != _page_of(step["url"]) and hasattr(session, "main_price"):
+                # No list with the values in it: they are on the pages themselves, seen one at a time.
+                kind = ranks_by(goal)[0]
+                if v := value(kind, await session.main_price(page) if kind == "price" else state["text"]):
+                    seen[here] = (state.get("title") or here, v)
+            if not fact and (best := opened(goal, seen)):
+                fact = f"{len(seen)} pages opened so far, {best[0]}"
+            elif not fact and seen:
+                fact = "1 page opened so far: " + "; ".join(f"{n} ({v[1]})" for n, v in seen.values())
             if fact:
                 state = {**state, "ranking": fact}
         extra = list(keys)
         last = history[-1] if history else None
-        if last and last["kind"] == "fill" and searchlike(last) and not any(k["key"] == "Enter" for k in keys):
+        # Any field takes Enter where the run is stuck: a name typed in place has no button to save it.
+        if last and last["kind"] == "fill" and (searchlike(last) or _page_of(state["url"]) in menus_on) and not any(k["key"] == "Enter" for k in keys):
             label = last["action"]
             extra.append({"id": "key_enter", "kind": "key", "key": "Enter",
-                          "label": f"Press Enter in {label!r} (submits it, as a search box's Search button does)"})
+                          "label": f"Press Enter in {label!r} " + ("(submits it, as a search box's Search button does)"
+                                                                  if searchlike(last) else "(saves what was just typed there)")})
         return {**state, "actions": state["actions"] + extra} if extra else state
 
     try:
@@ -385,12 +413,17 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
             timing["decide_ms"] += decision["latency_ms"]
             add_usage(decide_usage, decision["usage"])
             action, operation = decision["action"], decision["operation"]
-            if (operation == "BLOCKED" and state["marker"] not in asked_met
+            again = (operation == "CLICK" and history and history[-1]["kind"] == "click" and history[-1]["page_changed"]
+                     and history[-1]["action"] == action["label"] and history[-1]["url"] == state["url"]
+                     and history[-1].get("role") == "button" and not only_looks(action)
+                     and not STEPPER.search(action["label"]) and not _short_of_count(goal, history, state))
+            if ((operation == "BLOCKED" or again) and state["marker"] not in asked_met
                     and any(h["kind"] in ("click", "fill", "select", "key") for h in history)):
-                # Nothing left to do is not the same as stuck: ask before waiting, looking further or guessing.
+                # Nothing left to do is not the same as stuck: ask before waiting, looking further or guessing. And
+                # before pressing the button that just worked once more (2026-12-31: a lamp put in the cart twice).
                 asked_met.add(state["marker"])
                 try:
-                    met, used, took = await goal_met(goal, history, state)
+                    met, used, took = await goal_met(goal, history, state, **({"least": 0.5} if again else {}))
                 except Exception:  # noqa: BLE001  a bonus: without an answer the run goes on as it would
                     met, used, took = False, {}, 0
                 add_usage(decide_usage, used)
@@ -419,8 +452,8 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                 # Stuck: before giving up, look inside the page's closed menus and scroll boxes too (the page the goal
                 # needs is often one link away, under a menu such as "Docs"). Once per page, and only if it has any.
                 menus_on.add(_page_of(state["url"]))
-                wider = await session.observe(page, menus=True)
-                if any(_hidden(a) for a in wider["actions"]):
+                wider = await look()
+                if any(_hidden(a) or a.get("id") == "key_enter" for a in wider["actions"]):
                     state, verdict = wider, None
                     continue
             if operation == "BLOCKED" and useless and _page_of(state["url"]) not in retried_on:
@@ -446,6 +479,12 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
             if (operation in ("DONE", "CLICK") and (again := _short_of_number(goal, counter, history, state))
                     and action.get("label") != again["label"]):
                 action, operation = again, "CLICK"
+                decision = {**decision, "action": action, "operation": operation}
+            if (operation == "BLOCKED" and len(history) > 1 and history[-1]["kind"] == "fill"
+                    and history[-2]["action"].startswith("Double-click › ")
+                    and (enter := next((a for a in state["actions"] if a.get("key") == "Enter"), None))):
+                # A name typed in a field that a double click opened in place: Enter is what saves it.
+                action, operation = enter, "KEY_ENTER"
                 decision = {**decision, "action": action, "operation": operation}
             if operation == "BLOCKED" and (more := _feed_grows(history, state)):
                 # A feed that loads more as it scrolls: the last scroll brought new content and the page goes on.
@@ -494,7 +533,12 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                 if evidence:
                     status, detail = "done", Said("the page shows what the goal asks for: ", Quote(evidence))
                     break
-            if _retraces(action, state, history):
+            back = None if ranked else opened(goal, seen)
+            if back and back[1] not in returned and any(
+                    h.get("action") == action.get("label") and _page_of(h.get("url")) == _page_of(state["url"])
+                    and _page_of(h.get("led_to")) == back[1] for h in history):
+                returned.add(back[1])  # compared, and back to the best one: once, and no circle
+            elif _retraces(action, state, history):
                 # Back on a page, about to take a click that already led away from it: a circle. Decide again without
                 # the clicks that retrace a path; with no other control left, the run is blocked, not out of budget.
                 state = {**state, "actions": [a for a in state["actions"] if not _retraces(a, state, history)]}
@@ -563,8 +607,14 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
             except StalePage as e:
                 stale.append(Said(f"{ms()}ms {action['kind']} ", Quote(action["label"][:40]), f": {e} [",
                                   Quote(getattr(session, "last_diff", ""), bare=True), "]"))  # what changed
-                state = await look()
-                continue
+                late = (_page_of(state["url"]), action["label"])
+                redrawn[late] = redrawn.get(late, 0) + 1
+                if not (action["kind"] == "click" and redrawn[late] >= 3 and hasattr(session, "press_live")
+                        and not _hidden(action) and not action.get("frame") and await session.press_live(page, action)):
+                    state = await look()
+                    continue
+            if any(action.get(k) for k in ("drag", "gesture", "below")):
+                learn = False  # a skill knows no such step
             pending_text, approved = None, None
             history.append({
                 "step": len(history) + 1,
@@ -585,6 +635,9 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                 "target": target_info(action, state["actions"]),  # how a skill finds this control again
             })
             new_state = await look(after=action)
+            if action.get("drag") and hasattr(session, "dropped") and await session.dropped(page, action):
+                what, where = action["label"].removeprefix("Drag › ").rsplit(" → ", 1)
+                history[-1]["result"] = f"{what} is now in {where}"  # the page's text does not show columns
             if files := getattr(page, "_ca_files", None):
                 history[-1]["downloaded"], page._ca_files = ", ".join(files)[:200], []
             history[-1]["page_changed"] = new_state["marker"] != state["marker"]

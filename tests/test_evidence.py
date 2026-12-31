@@ -8,8 +8,8 @@ from clearcote_jet import agent, model, rank
 from clearcote_jet.describe import only_looks
 
 
-def rows(*pairs):
-    return [{"name": n, "text": t} for n, t in pairs]
+def rows(*pairs, title=""):
+    return {"title": title, "rows": [{"name": n, "text": t} for n, t in pairs]}
 
 
 def test_a_list_is_sorted_by_what_the_goal_ranks_by():
@@ -93,3 +93,53 @@ def test_a_blocked_run_is_done_only_when_the_answer_is_sure(monkeypatch, p, met)
     monkeypatch.setattr(model, "decide_key", lambda: "k")
     got, _, _ = asyncio.run(model.goal_met("Open it", [{"action": "Open", "kind": "click"}], {"url": "u", "title": "t", "text": "x", "ranking": "Iris first"}))
     assert got is met
+
+
+def test_a_count_ranks_and_the_heading_picks_the_list():
+    books = rows(("Emma (12)", ""), ("Dracula (1,250)", ""), ("Ulysses (90)", ""), title="Top 100 EBooks yesterday")
+    people = rows(("Austen (99)", ""), ("Joyce (98)", ""), ("Stoker (97)", ""), title="Top 100 Authors yesterday")
+    month = rows(("Emma (9000)", ""), ("Dracula (8000)", ""), ("Ulysses (7000)", ""), title="Top 100 EBooks last 30 days")
+    line, names = rank.ranking("Open the book that was downloaded most yesterday.", [people, month, books])
+    assert names[0] == "Dracula (1,250)" and line.startswith("'Top 100 EBooks yesterday', 3 items, highest number first")
+    assert rank.ranks_by("a tent cheaper than €300") is None
+
+
+def test_pages_opened_one_by_one_are_compared():
+    seen = {"/oak": ("Oak desk", rank.value("price", "€349")), "/pine": ("Pine desk", rank.value("price", "€289"))}
+    line, best = rank.opened("put the cheaper one in the cart", seen)
+    assert best == "/pine" and line == "lowest price first: Pine desk (€289); Oak desk (€349)"
+    assert rank.opened("put the more expensive one in the cart", seen)[1] == "/oak"
+    assert rank.opened("put one in the cart", seen) is None and rank.opened("the cheaper one", {"/oak": seen["/oak"]}) is None
+
+
+def test_a_long_goal_is_split_and_a_short_one_is_not():
+    from clearcote_jet.model import goal_parts, goal_spans
+    goal = ("Please send a request for our event. The contact name is Marieke van den Heuvel and the company is Noordzee "
+            "Advies. We are based at Lange Voorhout 58 in Den Haag. For catering wishes put vegetarian lunch without nuts, "
+            "and for parking put six spaces near entrance. Only then send it, please do not leave anything empty at all.")
+    parts = goal_parts(goal)
+    assert any("Marieke van den Heuvel" in goal_spans(p, 9) for p in parts)
+    assert any("vegetarian lunch without nuts" in goal_spans(p, 9) for p in parts)
+    assert goal_parts("Type Marieke in the name field.") == []
+
+
+def test_controls_past_the_limit_are_offered_when_the_goal_names_them():
+    from clearcote_jet.agent import _with_named
+    b = lambda i, label: {"id": f"e{i}", "node": i, "kind": "click", "role": "button", "label": label}  # noqa: E731
+    state = {"actions": [b(1, "t1"), b(2, "t2"), {"id": "scroll", "kind": "scroll", "label": "Scroll"}],
+             "rest": [b(3, "t3"), b(4, "Publish report")]}
+    got = _with_named(state, "Click Publish report.")
+    assert [a["label"] for a in got["actions"]] == ["t1", "Publish report", "Scroll"] and "rest" not in got
+    assert got["actions"][1]["id"] == "e2" and len(_with_named(state, "Click it")["actions"]) == 3
+
+
+def test_a_gesture_is_never_a_guess():
+    drag = {"kind": "select", "role": "draggable", "drag": True, "label": "Drag › A → Done", "node": 1}
+    turn = {"kind": "click", "role": "item", "gesture": "dblclick", "label": "Double-click › notes.txt", "node": 2}
+    assert not only_looks(drag) and not only_looks(turn)
+
+
+def test_dropping_on_a_bin_asks_first():
+    from clearcote_jet.describe import needs_asking
+    drag = lambda to: {"kind": "select", "drag": True, "label": f"Drag › Delete old files → {to}", "node": 1}  # noqa: E731
+    assert needs_asking(drag("Trash"), []) and not needs_asking(drag("Done"), [])

@@ -108,8 +108,14 @@ def shape(text):
     return re.sub(r"\d+(?:[.,]\d+)*", "#", norm(text))
 
 
+BIN = re.compile(r"\b(?:trash|(?:recycle |rubbish )?bin|garbage|deleted?|prullenbak|papierkorb|corbeille|papelera|cestino|lixeira)\b", re.I)
+
+
 def irreversible(action):
     label = " ".join((action.get("label") or "").split())
+    if action.get("drag"):  # dropped on a bin or a "Delete" area: what is dragged says nothing about that
+        where = label.rsplit(" → ", 1)[-1]
+        return bool(BIN.search(where) or IRREVERSIBLE.search(where))
     return action.get("kind") == "click" and bool(IRREVERSIBLE.search(label)) and not LOOKS_AT.search(label)
 
 
@@ -136,7 +142,7 @@ def only_looks(action):
     """A click that can be tried on a guess: it opens or shows something (a link, a menu, a tab, a pager). Not one that
     sends a form, ticks a choice or saves a file (`deed`, from the snapshot), nor a button named for a change."""
     label = " ".join((action.get("label") or "").split())
-    if action.get("deed") or irreversible(action):
+    if action.get("deed") or action.get("drag") or action.get("gesture") or irreversible(action):
         return False
     if action.get("jump") or action.get("to_end"):
         return True

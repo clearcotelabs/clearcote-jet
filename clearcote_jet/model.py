@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, urlparse
 import httpx
 
 from .dates import FORMATS
-from .questions import ANSWERED, ELEMENT_FORMAT, GOAL_FIND, GOAL_VALUE, NEXT_ACTION, PLACEHOLDERS, TARGET, TEXT_VALUE
+from .questions import ANSWERED, ELEMENT_FORMAT, GOAL_FIND, GOAL_VALUE, GOAL_WHERE, NEXT_ACTION, PLACEHOLDERS, TARGET, TEXT_VALUE
 from .slots import SLOT, redact
 
 CLIENT = httpx.AsyncClient(timeout=60)
@@ -106,8 +106,8 @@ def action_space(actions):
             element["operations"].append(operation)
         target = index
         if kind == "select":
-            target = f"{index}:{len(element['options']) + 1}"
-            element["options"].append({"index": target, "label": action["label"], "value": action["value"]})
+            target = f"{index}:{len(element.get('options', [])) + 1}"  # a card can be clicked and dragged
+            element.setdefault("options", []).append({"index": target, "label": action["label"], "value": action["value"]})
         group[target] = action
     return elements, targets, controls
 
@@ -154,7 +154,7 @@ def page_view(page, history):
         "elements": [element_line(e) for e in elements],
         "recent_actions": [
             # url/led_to let the model see when it goes round in circles.
-            {k: h[k] for k in ("action", "row", "kind", "text", "page_changed", "url", "led_to", "downloaded")
+            {k: h[k] for k in ("action", "row", "kind", "text", "page_changed", "url", "led_to", "downloaded", "result")
              if h.get(k) is not None}
             for h in history[-10:]
         ],
@@ -271,6 +271,7 @@ def field_context(goal, action, page, history):
 
 GOAL_SPAN_WORDS = 5
 MAX_GOAL_SPANS = 200
+PART_SPAN_WORDS = 9  # in one part of a long goal
 
 
 # Words that introduce a longer value in a goal: "with the text ...", "titled ...", "a note saying ...".
@@ -292,13 +293,24 @@ def long_values(goal):
     return [v for i, v in enumerate(out) if v and v not in out[:i]]
 
 
-def goal_spans(goal):
+def goal_parts(goal):
+    """A goal too long for all its word groups to be offered (goal_spans keeps MAX_GOAL_SPANS, the short ones first:
+    from some 45 words on, no value of three words was left), in sentences, long ones cut at their commas. [] if short."""
+    if len(goal.split()) * GOAL_SPAN_WORDS <= MAX_GOAL_SPANS:
+        return []
+    out = []
+    for sentence in re.split(r"(?<=[.;!?])\s+(?=[^\W\d_a-z]|\d|[-*])|\n+", goal):
+        out += re.split(r"(?<=,)\s+", sentence) if len(sentence.split()) > 20 else [sentence]
+    return [p.strip() for p in out if p.strip()][:MAX_GOAL_SPANS]
+
+
+def goal_spans(goal, longest=GOAL_SPAN_WORDS):
     """Every run of 1-5 consecutive words of the goal, edge punctuation trimmed: the values a field may get. Longer
     values a goal introduces ("with the text ...", a quoted text) come first, whole."""
     # A {{slot}} is one word whose braces are not edge punctuation: it is typed as written (see slots.py).
     words = SLOT.sub(lambda m: "\ue000" + m.group(1) + "\ue001", goal).split()
     spans = long_values(goal)
-    for n in range(1, GOAL_SPAN_WORDS + 1):
+    for n in range(1, longest + 1):
         for i in range(len(words) - n + 1):
             raw = " ".join(words[i:i + n])
             # Edge punctuation trimmed, and also kept where it may be part of the value (a password ending in "!"):
@@ -315,25 +327,34 @@ async def field_text_from_goal(context):
 
     It can only type words the user wrote, the same rule the text model follows (never invent values).
     """
-    criteria = {"NONE": "The goal contains no value for this field."}
-    criteria.update({f"v{i}": span for i, span in enumerate(goal_spans(context["goal"]), 1)})
-    body = {
-        "model": os.environ.get("TYPESAFE_MODEL", "jev-latest"),
-        "state": context,
-        "questions": {"value": {"type": "choice", "criteria": criteria,
-                                "instructions": {"field": context["field"]["label"],
-                                                 "rules": GOAL_FIND if context["field"].get("purpose") else GOAL_VALUE}}},
-    }
-    started = time.perf_counter()
-    result = await post_json(DECIDE_URL, decide_key(), body)
-    answer = validate_choice(result["answers"].get("value", {}), criteria)
-    if answer["choice"] == "NONE":
-        raise NeedsInput(context["field"]["label"])
-    return criteria[answer["choice"]], {
+    started, usage = time.perf_counter(), {}
+
+    async def pick(options, rules):
+        criteria = {"NONE": "The goal contains no value for this field."}
+        criteria.update({f"v{i}": o for i, o in enumerate(options, 1)})
+        result = await post_json(DECIDE_URL, decide_key(), {
+            "model": os.environ.get("TYPESAFE_MODEL", "jev-latest"),
+            "state": context,
+            "questions": {"value": {"type": "choice", "criteria": criteria,
+                                    "instructions": {"field": context["field"]["label"], "rules": rules}}},
+        })
+        for k, v in (result.get("usage") or {}).items():
+            usage[k] = usage.get(k, 0) + v if isinstance(v, (int, float)) else v
+        answer = validate_choice(result["answers"].get("value", {}), criteria)
+        if answer["choice"] == "NONE":
+            raise NeedsInput(context["field"]["label"])
+        return criteria[answer["choice"]], answer
+
+    goal, words, find = context["goal"], GOAL_SPAN_WORDS, context["field"].get("purpose")
+    if not find and len(parts := goal_parts(goal)) > 1:
+        goal, _ = await pick(parts, GOAL_WHERE)
+        words = PART_SPAN_WORDS
+    value, answer = await pick(goal_spans(goal, words), GOAL_FIND if find else GOAL_VALUE)
+    return value, {
         "model": "model (value from goal)",
         "probability": round(answer["probabilities"][answer["choice"]], 3),
         "latency_ms": round((time.perf_counter() - started) * 1000),
-        "usage": result.get("usage", {}),
+        "usage": usage,
         "billed": True,  # a decision-model request, so it counts towards the run's tokens
     }
 
@@ -557,9 +578,9 @@ MET = {
 MET_MIN = 0.8
 
 
-async def goal_met(goal, history, page):
+async def goal_met(goal, history, page, least=MET_MIN):
     """(did the steps reach the goal, usage, milliseconds)"""
-    steps = [{k: h.get(k) for k in ("action", "row", "kind", "text", "page_changed", "url", "led_to", "downloaded")
+    steps = [{k: h.get(k) for k in ("action", "row", "kind", "text", "page_changed", "url", "led_to", "downloaded", "result")
               if h.get(k) is not None} for h in history[-15:]]
     body = {"model": os.environ.get("TYPESAFE_MODEL", "jev-latest"),
             "state": {"goal": goal, "steps": steps, "page": {k: (page.get(k) or "")[:6000] for k in ("url", "title", "text")},
@@ -571,7 +592,7 @@ async def goal_met(goal, history, page):
     started = time.perf_counter()
     result = await post_json(DECIDE_URL, decide_key(), body)
     answer = validate_choice(result["answers"].get("met", {}), MET)
-    return answer["probabilities"]["MET"] >= MET_MIN, result.get("usage", {}), round((time.perf_counter() - started) * 1000)
+    return answer["probabilities"]["MET"] >= least, result.get("usage", {}), round((time.perf_counter() - started) * 1000)
 
 
 def add_usage(total, usage):
