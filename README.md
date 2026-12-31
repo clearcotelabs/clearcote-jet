@@ -16,6 +16,8 @@
 
 </div>
 
+<img src="docs/assets/how-it-helps.gif" alt="Someone asks when the next public holiday is. Jet declines the cookies, searches, opens the first result and answers: 25 December. The steps are saved, so the same task runs again without a model." width="100%" />
+
 **Tell it what you want done on a website. Jet reads the page, picks the next step in about a quarter of a second,
 does it with a real mouse and keyboard in [Clearcote](https://clearcotelabs.com), and hands you the answer.**
 
