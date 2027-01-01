@@ -413,6 +413,7 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
     named = goal_names(goal)
     names = named if hasattr(session, "has_text") else []
     dead_scroll = None  # (page state, id) of a scroll that moved nothing
+    typed_on = set()  # pages where a click in a search box was turned into typing
     doubts = {}  # page -> what a second look at it said, where DONE was not believed
     no_value = {}  # page -> a field on it the goal has no value for
     kept = set()  # (page, label) of ticks left as this run put them
@@ -549,6 +550,23 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                 # the next page of a list is not the search that was typed for (20 pages of a shop, one by one).
                 action, operation = enter, "KEY_ENTER"
                 decision = {**decision, "action": action, "operation": operation}
+            if (operation == "CLICK" and action["label"].startswith("Open ") and _page_of(state["url"]) not in typed_on
+                    and (field := next((a for a in state["actions"] if a.get("kind") == "fill" and "Open " + a["label"] == action["label"]
+                                        and a.get("node") == action.get("node") and a.get("role") != "combobox" and searchlike({**a, "action": a["label"]})), None))):
+                # A click in a search box only puts the cursor there: type in it, as a person does (2027-01-01: half of
+                # these runs clicked something else next, and never searched). Once per page; without a value, the click.
+                typed_on.add(_page_of(state["url"]))
+                try:
+                    found = await field_text(field_context(goal, field, state, history))
+                except (NeedsInput, MissingValue):
+                    found = None
+                if found:
+                    add_usage(decide_usage if found[1].get("billed") else text_usage, found[1].get("usage"))
+                    text_calls += 1
+                    timing["value_ms"] += found[1]["latency_ms"]
+                    action, operation = field, "TYPE_TEXT"
+                    decision = {**decision, "action": action, "operation": operation}
+                    pending_text = ({k: v for k, v in field_context(goal, field, state, history).items() if k != "page"}, *found)
             again = (operation == "CLICK" and history and history[-1]["kind"] == "click" and history[-1]["page_changed"]
                      and history[-1]["action"] == action["label"] and history[-1]["url"] == state["url"]
                      and history[-1].get("role") == "button" and not only_looks(action)

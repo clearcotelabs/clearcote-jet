@@ -59,3 +59,49 @@ def test_scrolling_up_and_down_a_page_is_seen():
     assert not agent._wavers(s("down", "down", "down", "up"), "https://x.test/docs")
     assert not agent._wavers(s("down", "up", "down"), "https://x.test/other")
     assert not agent._wavers([], "https://x.test/docs")
+
+
+def test_a_click_in_a_search_box_becomes_typing(monkeypatch):
+    import asyncio
+
+    did = []
+
+    class Session:
+        typed = False
+
+        async def observe(self, page, after=None, menus=False):
+            box = {"node": 1, "role": "searchbox", "value": ""}
+            return {"url": "https://x.test/", "title": "t", "text": "x", "marker": str(len(did)), "actions": [
+                {**box, "id": "f1", "kind": "fill", "label": "Search"}, {**box, "id": "c1", "kind": "click", "label": "Open Search"}]}
+
+        async def act(self, page, state, action, text=None):
+            did.append((action["kind"], text))
+
+        async def fresh(self, page, state, action=None):
+            return True
+
+        def is_gone(self, page):
+            return False
+
+        async def settled_markdown(self, page):
+            return "x"
+
+    async def choose(state, goal, history):
+        base = {"confidence": 0.3, "alternatives": [], "usage": {}, "latency_ms": 1, "clicks": []}
+        if history:
+            return {**base, "action": {"kind": "done", "label": "DONE"}, "operation": "DONE", "probability": 1}
+        return {**base, "action": state["actions"][1], "operation": "CLICK", "probability": 0.6}
+
+    async def text(context):
+        return "lamps", {"latency_ms": 1, "usage": {}}
+
+    async def met(*a, **k):
+        return True, {}, 0
+
+    async def rank(goal, blocks):
+        return [], {}
+
+    for name, fake in (("choose", choose), ("field_text", text), ("goal_met", met), ("rank_blocks", rank)):
+        monkeypatch.setattr(agent, name, fake)
+    asyncio.run(agent.run(Session(), "Search for lamps", page=type("P", (), {"url": "https://x.test/"})()))
+    assert did == [("fill", "lamps")]

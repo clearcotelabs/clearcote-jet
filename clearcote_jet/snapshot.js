@@ -641,6 +641,8 @@
       const value=e.getAttribute('aria-'+key);
       if (value!==null) base[key]=value;
     }
+    // A section that is open already: another click hides what is in it (2027-01-01, kubernetes.io).
+    if (e.tagName==='SUMMARY' && e.parentElement?.tagName==='DETAILS' && !('expanded' in base)) base.expanded=String(e.parentElement.open);
     if (['checkbox','radio'].includes(e.type)) base.checked=String(e.checked);
     if (e.hasAttribute('aria-pressed')) base.pressed=e.getAttribute('aria-pressed');
     const isSecret=secret(e);
