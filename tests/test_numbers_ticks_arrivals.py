@@ -2,6 +2,7 @@
 
 import pytest
 
+from clearcote_jet import agent
 from clearcote_jet.agent import someone_elses, undoes
 from clearcote_jet.describe import as_number, lookalike, unsaved
 
@@ -49,3 +50,12 @@ def test_settings_are_saved_after_a_tick():
     assert unsaved("Turn the offers off but do not save", state, ticked) is None
     assert unsaved("Stop the offers", state, [*ticked, {"kind": "click", "action": "Save changes"}]) is None
     assert unsaved("Stop the offers", {"actions": [save, save]}, ticked) is None and unsaved("Stop", state, []) is None
+
+
+def test_scrolling_up_and_down_a_page_is_seen():
+    def s(*moves):
+        return [{"kind": "scroll", "action": f"Scroll {m}", "url": "https://x.test/docs"} for m in moves]
+    assert agent._wavers(s("down", "down", "up", "down"), "https://x.test/docs")
+    assert not agent._wavers(s("down", "down", "down", "up"), "https://x.test/docs")
+    assert not agent._wavers(s("down", "up", "down"), "https://x.test/other")
+    assert not agent._wavers([], "https://x.test/docs")

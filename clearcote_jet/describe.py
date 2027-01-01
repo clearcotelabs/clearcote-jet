@@ -155,7 +155,7 @@ def only_looks(action):
 
 
 SAVE = re.compile(r"\W*(?:save|apply|update|opslaan|bewaren|toepassen|speichern|übernehmen|enregistrer|appliquer|guardar|"
-                  r"aplicar|salvar|salva)(?: (?:all|my|the|these|changes|settings|preferences|choices|wijzigingen|änderungen))*\W*", re.I)
+                  r"aplicar|salvar|salva)(?: (?!as\b|for\b|to\b)\w+){0,3}\W*", re.I)
 NOT_SAVE = re.compile(r"\b(?:don'?t|do not|not|without|never|niet|zonder|nicht|ohne|sans|sin)\b[^.]{0,30}\b(?:sav|submit|send|appl|opslaan|speicher)", re.I)
 
 
@@ -163,7 +163,8 @@ def unsaved(goal, state, history):
     """The button that saves, where the last step put a tick on or off and nothing has saved it, or None. Settings with
     a Save button under them are not set until it is pressed, also when the goal does not say so."""
     last = history[-1] if history else None
-    if not last or last.get("was") is None or NOT_SAVE.search(goal or ""):
+    asked = bool(re.search(r"\b(?:sav(?:e|ing)|opslaan|sla\b.*\bop|speicher)", goal or "", re.I))
+    if not last or last.get("was") is None and not (asked and last.get("kind") in ("fill", "select")) or NOT_SAVE.search(goal or ""):
         return None
     found = [a for a in state["actions"] if a.get("kind") == "click" and a.get("role") == "button" and SAVE.fullmatch(a["label"])
              and not irreversible(a)]

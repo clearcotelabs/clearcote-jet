@@ -19,6 +19,7 @@ from .slots import SECRETS, SLOT, MissingValue, Values, each_string, slots, toke
 
 TOP_BLOCKS = 8
 # Before a run ends as blocked, the page gets this long to change (results loading, a control turning on).
+ARRIVAL_WAIT_SECONDS = 3
 BLOCKED_WAIT_SECONDS = 6
 # After a click that may send a form (a button, or Enter) left the run on the same page, a BLOCKED there waits up to
 # this long from that click for the page to move on. A sign-in posts, waits for the server and only then redirects:
@@ -57,6 +58,16 @@ def way_not_taken(forks, history):
         h["kind"] in ("scroll", "find", "wait", "back") or h.get("looked")
         for h in history[f["step"]:])]
     return max(open_, key=lambda f: f["p"], default=None)
+
+
+def _wavers(history, url):
+    """Scrolling up and down the same page: what is on it has been seen (2027-01-01, laravel.com: 10 scrolls, 3 turns)."""
+    moves = []
+    for h in reversed(history):
+        if h["kind"] != "scroll" or _page_of(h["url"]) != _page_of(url):
+            break
+        moves.append(h["action"])
+    return sum(a != b for a, b in zip(moves, moves[1:], strict=False)) >= 2
 
 
 def enough(history, state):
@@ -463,11 +474,17 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
         extra = list(keys)
         last = history[-1] if history else None
         # Any field takes Enter where the run is stuck: a name typed in place has no button to save it.
-        if last and last["kind"] == "fill" and (searchlike(last) or _page_of(state["url"]) in menus_on) and not any(k["key"] == "Enter" for k in keys):
+        if last and last["kind"] == "fill" and (searchlike(last) or last.get("adds") or _page_of(state["url"]) in menus_on) and not any(k["key"] == "Enter" for k in keys):
             label = last["action"]
             extra.append({"id": "key_enter", "kind": "key", "key": "Enter",
                           "label": f"Press Enter in {label!r} " + ("(submits it, as a search box's Search button does)"
-                                                                  if searchlike(last) else "(saves what was just typed there)")})
+                                                                  if searchlike(last) else "(adds or saves what was just typed there)")})
+        if last and last["kind"] == "click" and (last.get("target") or {}).get("was", {}).get("expanded") == "false":
+            # The menu this run has just opened: another click closes it (2027-01-01, journals.plos.org: 13 times).
+            state = {**state, "actions": [a for a in state["actions"] if not (
+                a.get("kind") == "click" and a["label"] == last["action"] and str(a.get("expanded")).lower() == "true")]}
+        if _wavers(history, state["url"]):
+            state = {**state, "actions": [a for a in state["actions"] if a.get("kind") != "scroll"]}
         return {**state, "actions": state["actions"] + extra} if extra else state
 
     async def go_back():
@@ -516,8 +533,21 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
             timing["decide_ms"] += decision["latency_ms"]
             add_usage(decide_usage, decision["usage"])
             action, operation = decision["action"], decision["operation"]
+            if operation == "DONE" and not history and (one := [a for a in state["actions"] if a.get("role") == "link" and a.get(
+                    "kind") == "click" and a["label"].strip().casefold() == goal.strip(" .!?").casefold()]) and only_looks(one[0]):
+                action, operation = one[0], "CLICK"  # the goal is only the name of a link here ("ann visser"): open it
+                decision = {**decision, "action": action, "operation": operation}
             if operation in ("DONE", "BLOCKED") and (save := unsaved(goal, state, history)):
                 action, operation = save, "CLICK"
+                decision = {**decision, "action": action, "operation": operation}
+            last = history[-1] if history else None
+            enter = next((a for a in state["actions"] if a.get("key") == "Enter"), None)
+            if (enter and last and last["kind"] == "fill" and last["url"] == state["url"] and action is not enter
+                    and (last.get("adds") and (operation in ("DONE", "BLOCKED") or action.get("kind") == "fill" and action["label"] == last["action"])
+                         or searchlike(last) and operation == "CLICK" and (turns_page(action) or action["label"] == "Open " + last["action"]))):
+                # Typed and not sent: the next item would overwrite it (2027-01-01, a to-do list: "Pay rent" was lost), and
+                # the next page of a list is not the search that was typed for (20 pages of a shop, one by one).
+                action, operation = enter, "KEY_ENTER"
                 decision = {**decision, "action": action, "operation": operation}
             again = (operation == "CLICK" and history and history[-1]["kind"] == "click" and history[-1]["page_changed"]
                      and history[-1]["action"] == action["label"] and history[-1]["url"] == state["url"]
@@ -554,6 +584,14 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                     state, verdict = await look(), None
                     continue
                 submitted = None  # waited it out: the usual BLOCKED handling below
+            if (operation == "BLOCKED" and history and _page_of(history[-1]["url"]) != _page_of(state["url"])
+                    and _page_of(state["url"]) not in waited_on and hasattr(session, "wait_for_change")):
+                # Just arrived: the part that matters may still be loading (2027-01-01, a shop: no "Add to cart" yet, and a
+                # guess at "Cart" opened an empty one). Before looking elsewhere, not after.
+                waited_on.add(_page_of(state["url"]))
+                if await session.wait_for_change(page, state, ARRIVAL_WAIT_SECONDS):
+                    state, verdict = await look(), None
+                    continue
             if operation == "BLOCKED" and _page_of(state["url"]) not in menus_on:
                 # Stuck: before giving up, look inside the page's closed menus and scroll boxes too (the page the goal
                 # needs is often one link away, under a menu such as "Docs"). Once per page, and only if it has any.
@@ -615,7 +653,7 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                 if wait and await wait(page, state, BLOCKED_WAIT_SECONDS):
                     state, verdict = await look(), None
                     continue
-            if (operation == "DONE" and history and len(doubts) < MAX_DOUBTS and _page_of(state["url"]) not in doubts
+            if (operation == "DONE" and len(doubts) < MAX_DOUBTS and _page_of(state["url"]) not in doubts
                     and all(h["kind"] in ("scroll", "find", "wait", "back") or h.get("looked") for h in history)):
                 # A page that is nearly the one asked for reads as done (2027-01-01, sites it had not seen: 8 of 120 runs
                 # ended on a wrong page). One more question; only where the run just looked around, so that going on
@@ -789,7 +827,7 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                 "action": action["label"],
                 "kind": action["kind"],
                 "role": action.get("role"),
-                **({"searches": True} if action.get("searches") else {}),
+                **({k: True for k in ("searches", "adds") if action.get(k)}),
                 **({"was": action["checked"], "item": action.get("item")} if action.get("checked") is not None else {}),
                 **({"row": action["item"][:70]} if action.get("item") and action["item"] != action["label"]
                    and sum(a["label"] == action["label"] for a in state["actions"]) > 1 else {}),
