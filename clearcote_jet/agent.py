@@ -39,6 +39,7 @@ UNSURE_CLICK = 0.5
 FORK_MIN = 0.15
 MAX_RETURNS = 2  # per run
 MAX_DOUBTS = 2  # times per run a DONE is looked at again
+CONSENT = re.compile(r"cookie|consent|accept|agree|declin|refus|reject|dismiss|akkoord|weiger", re.I)
 SURE_UNDO = 0.9  # a tick put on or off is only put back when the model is this sure it was wrong
 MAX_ANSWER_CHECKS = 3  # per run, and at most once per page: each is one text-model request
 
@@ -60,14 +61,15 @@ def way_not_taken(forks, history):
     return max(open_, key=lambda f: f["p"], default=None)
 
 
-def _wavers(history, url):
-    """Scrolling up and down the same page: what is on it has been seen (2027-01-01, laravel.com: 10 scrolls, 3 turns)."""
-    moves = []
-    for h in reversed(history):
-        if h["kind"] != "scroll" or _page_of(h["url"]) != _page_of(url):
-            break
-        moves.append(h["action"])
-    return sum(a != b for a, b in zip(moves, moves[1:], strict=False)) >= 2
+def guesses(action, clicks):
+    """A toss-up between like controls that do something ("middle right: empty", "bottom right: empty"): a wrong one can't
+    be taken back (2027-01-01, tic-tac-toe: 0.31 to 0.26, a lost game). Not a cookie wall, where either choice clears it."""
+    if len(clicks) < 2 or only_looks(action) or action.get("role") != "button" or CONSENT.search(action["label"]):
+        return False
+    other = next((a for a, _ in clicks if a is not action), None)
+    p = {id(a): p for a, p in clicks}
+    words = lambda a: set(re.findall(r"\w{3,}", a["label"].lower()))  # noqa: E731
+    return bool(other and p.get(id(action), 1) < 0.4 and p[id(action)] - p[id(other)] < 0.15 and words(action) & words(other))
 
 
 def enough(history, state):
@@ -484,8 +486,6 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
             # The menu this run has just opened: another click closes it (2027-01-01, journals.plos.org: 13 times).
             state = {**state, "actions": [a for a in state["actions"] if not (
                 a.get("kind") == "click" and a["label"] == last["action"] and str(a.get("expanded")).lower() == "true")]}
-        if _wavers(history, state["url"]):
-            state = {**state, "actions": [a for a in state["actions"] if a.get("kind") != "scroll"]}
         return {**state, "actions": state["actions"] + extra} if extra else state
 
     async def go_back():
@@ -541,6 +541,9 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
             if operation in ("DONE", "BLOCKED") and (save := unsaved(goal, state, history)):
                 action, operation = save, "CLICK"
                 decision = {**decision, "action": action, "operation": operation}
+            if operation == "CLICK" and guesses(action, decision.get("clicks") or []):
+                action, operation = {"kind": "blocked", "label": "BLOCKED"}, "BLOCKED"
+                decision = {**decision, "action": action, "operation": operation}
             last = history[-1] if history else None
             enter = next((a for a in state["actions"] if a.get("key") == "Enter"), None)
             if (enter and last and last["kind"] == "fill" and last["url"] == state["url"] and action is not enter
@@ -560,6 +563,8 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                     found = await field_text(field_context(goal, field, state, history))
                 except (NeedsInput, MissingValue):
                     found = None
+                if found and any(h["kind"] == "fill" and h["action"] == field["label"] and h.get("text") == found[0] for h in history):
+                    found = None  # searched for already: the click may be after something else in it
                 if found:
                     add_usage(decide_usage if found[1].get("billed") else text_usage, found[1].get("usage"))
                     text_calls += 1

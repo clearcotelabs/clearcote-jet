@@ -52,13 +52,17 @@ def test_settings_are_saved_after_a_tick():
     assert unsaved("Stop the offers", {"actions": [save, save]}, ticked) is None and unsaved("Stop", state, []) is None
 
 
-def test_scrolling_up_and_down_a_page_is_seen():
-    def s(*moves):
-        return [{"kind": "scroll", "action": f"Scroll {m}", "url": "https://x.test/docs"} for m in moves]
-    assert agent._wavers(s("down", "down", "up", "down"), "https://x.test/docs")
-    assert not agent._wavers(s("down", "down", "down", "up"), "https://x.test/docs")
-    assert not agent._wavers(s("down", "up", "down"), "https://x.test/other")
-    assert not agent._wavers([], "https://x.test/docs")
+def test_a_toss_up_between_like_buttons_is_no_move():
+    def b(label, role="button"):
+        return {"kind": "click", "role": role, "label": label}
+    right, bottom = b("middle right: empty"), b("bottom right: empty")
+    assert agent.guesses(right, [(right, 0.31), (bottom, 0.26)])
+    assert not agent.guesses(right, [(right, 0.62), (bottom, 0.3)])
+    assert not agent.guesses(right, [(right, 0.35), (bottom, 0.1)])
+    a, c = b("Refuse Advertising Cookies"), b("Refuse Functional Cookies")
+    assert not agent.guesses(a, [(a, 0.3), (c, 0.26)])
+    a, c = b("Top right", "link"), b("Bottom right", "link")
+    assert not agent.guesses(a, [(a, 0.3), (c, 0.26)])
 
 
 def test_a_click_in_a_search_box_becomes_typing(monkeypatch):
