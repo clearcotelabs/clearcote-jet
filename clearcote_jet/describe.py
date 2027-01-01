@@ -153,6 +153,18 @@ def only_looks(action):
     return action.get("role") != "button" or "expanded" in action or bool(LOOKS.search(label))
 
 
+TURNS_PAGE = re.compile(
+    r"[^\w]*(?:(?:go to |the )?(?:next|previous|prev|first|last|older|newer)(?: page| posts| results| entries)?|(?:page )?\d{1,3}|"
+    r"volgende|vorige|nächste|weiter|zurück|vorherige|suivante?|précédente?|siguiente|anterior|próxim[oa]|successiv[oa]|"
+    r"precedente)(?: pagina| seite| página)?[^\w]*|[«»‹›<>←→]+", re.I)
+
+
+def turns_page(action):
+    """A link to another page of the same list: a page number, Next, an arrow. Not "Next steps" or "Last Christmas"."""
+    label = " ".join((action.get("label") or "").split())
+    return label.startswith("Pages › ") or bool(TURNS_PAGE.fullmatch(label.split(" › ")[-1]))
+
+
 SEARCHLIKE = re.compile(r"\b(search|find|query|look ?up|filter|zoek\w*|such(?:e|en)|buscar|recherch\w*)\b", re.I)
 
 
