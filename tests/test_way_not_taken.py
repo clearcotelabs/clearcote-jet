@@ -3,7 +3,7 @@
 import asyncio
 
 from clearcote_jet import agent
-from clearcote_jet.agent import way_not_taken
+from clearcote_jet.agent import way_not_taken, without_spent_search
 
 FORK = {"url": "https://x.test/", "label": "Popular", "role": "link", "p": 0.3, "step": 0}
 
@@ -28,6 +28,14 @@ def test_not_twice_and_not_after_something_was_changed():
     assert way_not_taken([FORK], [search, click("GO", "https://x.test/")]) is FORK
     # what was done before that choice stays done: going back to it is no risk
     assert way_not_taken([{**FORK, "step": 1}], [{"kind": "fill", "action": "Name", "url": "https://x.test/"}, first])
+
+
+def test_a_search_that_led_nowhere_is_not_typed_again():
+    state = {"actions": [{"kind": "fill", "label": "Search"}, {"kind": "fill", "label": "Name"}]}
+    search = {"kind": "fill", "action": "Search", "url": "https://x.test/", "looked": True}
+    assert without_spent_search(state, [search]) is state
+    left = without_spent_search(state, [search, {"kind": "back", "action": "Go back"}])
+    assert [a["label"] for a in left["actions"]] == ["Name"]
 
 
 class Site:

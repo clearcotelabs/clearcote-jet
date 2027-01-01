@@ -56,6 +56,15 @@ def way_not_taken(forks, history):
     return max(open_, key=lambda f: f["p"], default=None)
 
 
+def without_spent_search(state, history):
+    """`state` without the search box whose search led nowhere: the run went back after it, and would type the same
+    words again (2026-12-31 python.org: its second chance went to the same empty results, 3 of 5)."""
+    back = max((i for i, h in enumerate(history) if h["kind"] == "back"), default=0)
+    spent = {h["action"] for h in history[:back] if h["kind"] == "fill" and h.get("looked")}
+    actions = [a for a in state["actions"] if not (a.get("kind") == "fill" and a["label"] in spent)]
+    return {**state, "actions": actions} if spent else state
+
+
 def _with_named(state, goal):
     """`state` with the controls past the first 250 on screen that the goal speaks of: every word of theirs is in it."""
     rest = state.get("rest")
@@ -379,7 +388,7 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
             state = await session.observe(page, after=after, menus=True)
         else:
             state = await session.observe(page, after=after)
-        state = _with_named(state, goal)
+        state = without_spent_search(_with_named(state, goal), history)
         if ranks:
             here = _page_of(state["url"])
             step = history[-1] if history else None
