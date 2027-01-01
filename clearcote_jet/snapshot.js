@@ -631,7 +631,8 @@
           (rname==='combobox' && ['INPUT','TEXTAREA'].includes(e.tagName)));
       const value=isSecret || e.tagName==='BUTTON' ? '' : 'value' in e ? String(e.value) :
         e.isContentEditable || rname==='combobox' ? e.innerText.trim() : '';
-      actions.push({...base,kind:editable?'fill':'click',value});
+      const searches=editable && (/^(q|query|search|keywords?|zoek\w*|such\w*)$/i.test(e.name||'') || !!e.closest('[role=search],form[action*=search]'));
+      actions.push({...base,kind:editable?'fill':'click',value,...(searches ? {searches:true} : {})});
       // Not for a date field: what a click there opens is the browser's own picker, which is not part of the page.
       if (editable && rname!=='datefield') actions.push({...base,kind:'click',value,label:'Open '+base.label});
     }

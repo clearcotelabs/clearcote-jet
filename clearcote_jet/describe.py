@@ -1,6 +1,7 @@
 """Describing what a step did, so it can be found again; and the word lists the loop and the replay share."""
 
 import re
+from difflib import SequenceMatcher
 
 # Clicks that cannot be taken back: sending, buying, booking, deleting, signing up, ending something. With `confirm`, the
 # loop stops before one of these and asks. Search, filter and navigation buttons are not on the list. A word that is
@@ -153,6 +154,75 @@ def only_looks(action):
     return action.get("role") != "button" or "expanded" in action or bool(LOOKS.search(label))
 
 
+SAVE = re.compile(r"\W*(?:save|apply|update|opslaan|bewaren|toepassen|speichern|übernehmen|enregistrer|appliquer|guardar|"
+                  r"aplicar|salvar|salva)(?: (?:all|my|the|these|changes|settings|preferences|choices|wijzigingen|änderungen))*\W*", re.I)
+NOT_SAVE = re.compile(r"\b(?:don'?t|do not|not|without|never|niet|zonder|nicht|ohne|sans|sin)\b[^.]{0,30}\b(?:sav|submit|send|appl|opslaan|speicher)", re.I)
+
+
+def unsaved(goal, state, history):
+    """The button that saves, where the last step put a tick on or off and nothing has saved it, or None. Settings with
+    a Save button under them are not set until it is pressed, also when the goal does not say so."""
+    last = history[-1] if history else None
+    if not last or last.get("was") is None or NOT_SAVE.search(goal or ""):
+        return None
+    found = [a for a in state["actions"] if a.get("kind") == "click" and a.get("role") == "button" and SAVE.fullmatch(a["label"])
+             and not irreversible(a)]
+    return found[0] if len(found) == 1 else None
+
+
+def _same_word(a, b):
+    return a == b or a.rstrip("s").rstrip("'’") == b.rstrip("s").rstrip("'’")
+
+
+def lookalike(item, names):
+    """`item` (the text of a row) has a name that is nearly one of `names`, and none of them itself: "Karin Bosch" or
+    "Karim Bos" for "Karin Bos", #1044 for #1043."""
+    words = re.findall(r"#?[\w'’.-]*\w", (item or "").casefold())
+    near = False
+    for name in names:
+        want = re.findall(r"#?[\w'’.-]*\w", name.casefold())
+        for i in range(len(words) - len(want) + 1 if want else 0):
+            pairs = list(zip(want, words[i:i + len(want)], strict=True))
+            if all(_same_word(a, b) for a, b in pairs):
+                return False
+            near = near or all(_same_word(a, b) or SequenceMatcher(None, a, b).ratio() >= 0.7 for a, b in pairs)
+    return near
+
+
+_UNITS = {w: n for n, ws in enumerate((
+    "zero nul null zéro cero", "one een één eins eine einen ein un une uno una", "two twee zwei deux dos",
+    "three drie drei trois tres", "four vier quatre cuatro", "five vijf fünf cinq cinco", "six zes sechs seis",
+    "seven zeven sieben sept siete", "eight acht huit ocho", "nine negen neun neuf nueve", "ten tien zehn dix diez",
+    "eleven elf onze", "twelve twaalf zwölf douze doce", "thirteen dertien dreizehn treize trece",
+    "fourteen veertien vierzehn quatorze catorce", "fifteen vijftien fünfzehn quinze quince", "sixteen zestien sechzehn seize",
+    "seventeen zeventien siebzehn", "eighteen achttien achtzehn", "nineteen negentien neunzehn",
+    "twenty twintig zwanzig vingt veinte")) for w in ws.split()}
+_TENS = {"twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90}
+_SOME = (("half a dozen", 6), ("dozen", 12), ("dozijn", 12), ("dutzend", 12), ("couple", 2), ("pair", 2))
+
+
+def as_number(text):
+    """What to type into a number field for "two", "a couple" or "35 degrees": the browser takes only digits there, and
+    "two" left it empty (2027-01-01: 0 mugs in the cart, 17 of 30). Unchanged where it holds no number, or several."""
+    if not text or "{{" in text or re.fullmatch(r"\s*[-+]?\d+(?:[.,]\d+)?\s*", text):
+        return text
+    digits = re.findall(r"(?<![\w.,])[-+]?\d+(?:[.,]\d+)?(?![\d])", re.sub(r"[€$£]", " ", text))
+    if digits:
+        return digits[0] if len(digits) == 1 else text
+    low = text.lower()
+    for word, n in _SOME:
+        if re.search(rf"\b{word}\b", low):
+            return str(n)
+    found, words = [], re.findall(r"[^\W\d_]+", low)
+    for i, w in enumerate(words):
+        if w in _TENS:
+            unit = _UNITS.get(words[i + 1], 0) if i + 1 < len(words) else 0
+            found.append(_TENS[w] + (unit if 0 < unit < 10 else 0))
+        elif w in _UNITS and not (i and words[i - 1] in _TENS and _UNITS[w] < 10):
+            found.append(_UNITS[w])
+    return str(found[0]) if len(found) == 1 else text
+
+
 TURNS_PAGE = re.compile(
     r"[^\w]*(?:(?:go to |the )?(?:next|previous|prev|first|last|older|newer)(?: page| posts| results| entries)?|(?:page )?\d{1,3}|"
     r"volgende|vorige|nächste|weiter|zurück|vorherige|suivante?|précédente?|siguiente|anterior|próxim[oa]|successiv[oa]|"
@@ -171,7 +241,7 @@ SEARCHLIKE = re.compile(r"\b(search|find|query|look ?up|filter|zoek\w*|such(?:e|
 def searchlike(step):
     """A field Enter submits: a search box, a combobox, or a one-line field named for searching. Not a form's address
     or message field, where Enter adds a line or does nothing."""
-    return step.get("role") in ("searchbox", "combobox") or bool(SEARCHLIKE.search(step.get("action") or ""))
+    return step.get("role") in ("searchbox", "combobox") or bool(step.get("searches")) or bool(SEARCHLIKE.search(step.get("action") or ""))
 
 
 def needs_asking(action, history):

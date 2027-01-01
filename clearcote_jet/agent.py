@@ -3,13 +3,14 @@
 import inspect
 import re
 import time
+from collections import Counter
 
 from playwright.async_api import Error as PlaywrightError
 
 from .browser import BrowserClosed, StalePage
-from .describe import (Quote, Said, best_list, end_lines, irreversible, needs_asking, only_looks, pending_step, plain, same_control,
-                       searchlike, target_info, turns_page, why_asked)
-from .model import (MAX_RANKED_BLOCKS, NeedsInput, add_usage, answered, choose, estimate_usd, field_context, field_text, goal_met,
+from .describe import (Quote, Said, as_number, best_list, end_lines, irreversible, lookalike, needs_asking, only_looks,
+                       pending_step, plain, same_control, searchlike, target_info, turns_page, unsaved, why_asked)
+from .model import (MAX_RANKED_BLOCKS, MET_MIN, NeedsInput, add_usage, answered, choose, estimate_usd, field_context, field_text, goal_met,
                     page_view, rank_blocks, resolve, resolve_redirects, screen_anchor, split_chunks)
 from .questions import MAX_SCROLL_STREAK, MAX_STEPS, MENU_SCROLL_STREAK
 from .rank import opened, ranking, ranks_by, same_item, value
@@ -36,6 +37,7 @@ UNSURE_CLICK = 0.5
 # first one leads to yesterday's list: 6 of 21 runs got there).
 FORK_MIN = 0.15
 MAX_RETURNS = 2  # per run
+SURE_UNDO = 0.9  # a tick put on or off is only put back when the model is this sure it was wrong
 MAX_ANSWER_CHECKS = 3  # per run, and at most once per page: each is one text-model request
 
 
@@ -54,6 +56,30 @@ def way_not_taken(forks, history):
         h["kind"] in ("scroll", "find", "wait", "back") or h.get("looked")
         for h in history[f["step"]:])]
     return max(open_, key=lambda f: f["p"], default=None)
+
+
+def enough(history, state):
+    """How sure the goal check must be. Less where the run only looked around and a click it was sure of has just opened
+    this page: nothing can be half done there (2027-01-01: the right invoice was open, and the check said 0.71)."""
+    last = history[-1] if history else None
+    sure = last and last["kind"] == "click" and last.get("probability", 0) >= 0.9 and _page_of(last["url"]) != _page_of(state["url"])
+    return 0.6 if sure and all(h["kind"] in ("scroll", "find", "wait", "back") or h.get("looked") for h in history) else MET_MIN
+
+
+def undoes(action, state, history):
+    """A click that puts back a checkbox or switch this run has just changed on this page (`was`: how it stood then)."""
+    here = _page_of(state["url"])
+    return action.get("checked") is not None and any(
+        h.get("was") is not None and h["was"] != action["checked"] and h["action"] == action["label"]
+        and h.get("item") == action.get("item") and _page_of(h["url"]) == here for h in history)
+
+
+def someone_elses(action, state, names):
+    """One of several buttons of the same name ("Open profile"), in a row that is none of what the goal calls by name:
+    no guess is made on it (2027-01-01: "Karin Bosch" opened for "Karin Bos", 3 of 3)."""
+    item = action.get("item")
+    return bool(item and names and sum(a["label"] == action["label"] for a in state["actions"]) > 1
+                and not any(re.search(rf"(?<!\w){re.escape(n)}(?!\w)", item, re.I) for n in names))
 
 
 def without_spent_search(state, history):
@@ -372,7 +398,11 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
 
     keys = goal_keys(goal)
     ranks = bool(ranks_by(goal)) and hasattr(session, "rows")  # "the cheapest": lists are sorted for the model
-    names = goal_names(goal) if hasattr(session, "has_text") else []
+    named = goal_names(goal)
+    names = named if hasattr(session, "has_text") else []
+    dead_scroll = None  # (page state, id) of a scroll that moved nothing
+    no_value = {}  # page -> a field on it the goal has no value for
+    kept = set()  # (page, label) of ticks left as this run put them
     counter = None  # the number the last click on a + or - button moved: see _counted
     asked_met = set()  # page states where a BLOCKED was already asked whether the goal is reached
     sought = {}  # name -> how many pages it was looked up on, further down, before turning to the next page
@@ -389,6 +419,16 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
         else:
             state = await session.observe(page, after=after)
         state = without_spent_search(_with_named(state, goal), history)
+        same = Counter(a["label"] for a in state["actions"] if a.get("role") == "button")
+        void = no_value.get(_page_of(state["url"]))
+        near = {a["label"] for a in state["actions"] if named and a.get("role") == "button" and same[a["label"]] > 1
+                and lookalike(a.get("item"), named)}
+        state = {**state, "actions": [a for a in state["actions"] if not (
+            # The buttons of a list that has a name like the one asked for, but not that one (2027-01-01: "Karin Bosch"
+            # for "Karin Bos", rated 0.95; without her, "Jan de Wit"), a field left empty for want of a value, a scroll that goes nowhere.
+            a["label"] in near and someone_elses(a, state, named)
+            or void and a.get("kind") == "fill" and a["label"] == void
+            or dead_scroll and a.get("kind") == "scroll" and dead_scroll == (state["marker"], a.get("id")))]}
         if ranks:
             here = _page_of(state["url"])
             step = history[-1] if history else None
@@ -472,6 +512,9 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
             timing["decide_ms"] += decision["latency_ms"]
             add_usage(decide_usage, decision["usage"])
             action, operation = decision["action"], decision["operation"]
+            if operation in ("DONE", "BLOCKED") and (save := unsaved(goal, state, history)):
+                action, operation = save, "CLICK"
+                decision = {**decision, "action": action, "operation": operation}
             again = (operation == "CLICK" and history and history[-1]["kind"] == "click" and history[-1]["page_changed"]
                      and history[-1]["action"] == action["label"] and history[-1]["url"] == state["url"]
                      and history[-1].get("role") == "button" and not only_looks(action)
@@ -482,7 +525,7 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                 # before pressing the button that just worked once more (2026-12-31: a lamp put in the cart twice).
                 asked_met.add(state["marker"])
                 try:
-                    met, used, took = await goal_met(goal, history, state, **({"least": 0.5} if again else {}))
+                    met, used, took = await goal_met(goal, history, state, least=0.5 if again else enough(history, state))
                 except Exception:  # noqa: BLE001  a bonus: without an answer the run goes on as it would
                     met, used, took = False, {}, 0
                 add_usage(decide_usage, used)
@@ -551,6 +594,7 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                 decision = {**decision, "action": action, "operation": operation}
             fallback = next((f for f in decision.get("fallback") or [] if f["probability"] >= FALLBACK_MIN
                              and not _tried_here(f["action"], state, history) and only_looks(f["action"])
+                             and not someone_elses(f["action"], state, named)
                              and not _is_useless(f["action"], state, useless)), None) if operation == "BLOCKED" else None
             if fallback and _page_of(state["url"]) not in fell_back:
                 # BLOCKED while a click the model itself rated was never tried on this page (a row's menu next to a
@@ -579,8 +623,15 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                 if operation == "BLOCKED" and await go_back():
                     continue
                 status = operation.lower()
+                if status == "blocked" and (void := no_value.get(_page_of(state["url"]))):
+                    status, detail = "needs_input", Said("No value in the goal for field: ", Quote(void, bare=True))
                 break
             verdict = None
+            if (void := no_value.get(_page_of(state["url"]))) and _submits(action) and not only_looks(action) \
+                    and not (history and searchlike(history[-1])):
+                # A form is not sent with the field left empty that the goal has no value for.
+                status, detail = "needs_input", Said("No value in the goal for field: ", Quote(void, bare=True))
+                break
             if (action.get("kind") == "click" and decision.get("probability", 1) < UNSURE_CLICK
                     and _page_of(state["url"]) not in checked_on and len(checked_on) < MAX_ANSWER_CHECKS):
                 # Unsure where to click next: the goal may be done on this page already (the decision model rarely
@@ -594,6 +645,21 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                 if evidence:
                     status, detail = "done", Said("the page shows what the goal asks for: ", Quote(evidence))
                     break
+                last = history[-1] if history else None
+                if (not info and last and last["kind"] == "click" and _page_of(last["url"]) != _page_of(state["url"])
+                        and state["marker"] not in asked_met):
+                    # Just arrived, and no clear way on: this may be the page the goal asked for (2027-01-01: the right
+                    # invoice was open, and the run went through all the others, 6 of 30).
+                    asked_met.add(state["marker"])
+                    try:
+                        met, used, took = await goal_met(goal, history, state, least=enough(history, state))
+                    except Exception:  # noqa: BLE001  a bonus, as above
+                        met, used, took = False, {}, 0
+                    add_usage(decide_usage, used)
+                    timing["decide_ms"] += took
+                    if met:
+                        status, detail = "done", "every part of the goal has a step that did it"
+                        break
             back = None if ranked else opened(goal, seen)
             if back and back[1] not in returned and any(
                     h.get("action") == action.get("label") and _page_of(h.get("url")) == _page_of(state["url"])
@@ -609,6 +675,13 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                     continue
                 status, detail = "blocked", "The only moves left repeat a path already taken."
                 break
+            if (action.get("kind") == "click" and decision.get("probability", 1) < SURE_UNDO and undoes(action, state, history)
+                    and (_page_of(state["url"]), action["label"]) not in kept):
+                # It was switched as the goal asked; what is left is to save it (2027-01-01: on and off, 6 of 30).
+                kept.add((_page_of(state["url"]), action["label"]))
+                state = {**state, "actions": [a for a in state["actions"] if not undoes(a, state, history)]}
+                if any(a.get("kind") in ("click", "fill", "select") for a in state["actions"]):
+                    continue
             if _is_useless(action, state, useless):
                 # The same step again, where it changed nothing last time: offer the page without it, once.
                 state = {**state, "actions": [a for a in state["actions"] if a.get("label") != action["label"]
@@ -655,6 +728,8 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                         timing["value_ms"] += text_info["latency_ms"]
                         add_usage(decide_usage if text_info.get("billed") else text_usage,
                                   text_info.get("usage"))
+                        if action.get("role") == "spinbutton":
+                            text = as_number(text)
                         pending_text = (key, text, text_info)
                 # a {{slot}} the model chose is typed as its value; the trace keeps the token
                 await session.act(page, state, action, fill.fill(text) if fill else text)
@@ -664,6 +739,15 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
             except NeedsInput as e:
                 if action["kind"] == "find":  # the goal names no place to jump to: nothing happens, the loop sees that
                     pending_text, text = None, None
+                elif (here := _page_of(state["url"])) not in no_value and not any(
+                        h["kind"] in ("fill", "select") and _page_of(h["url"]) == here for h in history):
+                    # Nothing was typed here yet: this may not be the field that was meant (2027-01-01, github.com: the
+                    # search box was still opening, and a sign-up form further down asks for an email address).
+                    no_value[here] = action["label"]
+                    if history and history[-1]["kind"] == "click" and hasattr(session, "wait_for_change"):
+                        await session.wait_for_change(page, state, 1.5)
+                    state = await look()
+                    continue
                 else:
                     status, detail = "needs_input", Said("No value in the goal for field: ", Quote(str(e), bare=True))
                     break
@@ -684,6 +768,8 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                 "action": action["label"],
                 "kind": action["kind"],
                 "role": action.get("role"),
+                **({"searches": True} if action.get("searches") else {}),
+                **({"was": action["checked"], "item": action.get("item")} if action.get("checked") is not None else {}),
                 **({"row": action["item"][:70]} if action.get("item") and action["item"] != action["label"]
                    and sum(a["label"] == action["label"] for a in state["actions"]) > 1 else {}),
                 "text": text,
@@ -731,6 +817,10 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                 useless.add(_useless_key(action, state))
             elif history[-1]["page_changed"]:
                 useless.clear()
+            if action["kind"] == "scroll" and not history[-1]["page_changed"]:
+                # It moved nothing: behind a dialog, or at the end. Something else is needed until the page changes.
+                dead_scroll = (new_state["marker"], action["id"])
+                new_state = {**new_state, "actions": [a for a in new_state["actions"] if a.get("id") != action["id"]]}
             history[-1]["led_to"] = new_state["url"]
             if _page_of(new_state["url"]) != _page_of(state["url"]):
                 submitted = None

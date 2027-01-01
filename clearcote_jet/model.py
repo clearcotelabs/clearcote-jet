@@ -578,7 +578,8 @@ async def rank_blocks(goal, blocks):
 # of the 20 that were really done, none of the 87 that were not.
 MET = {
     "MET": "The steps did everything the goal asks: every part of it has its own step in `steps`, and the page now shown "
-           "confirms it or shows nothing against it.",
+           "confirms it or shows nothing against it. A goal that only asks to open or show something is reached when the "
+           "page now open is that very thing, going by its title, heading or address.",
     "NOT_MET": "A part of the goal has no step that did it, a step acted on something else than the goal names, or the page "
                "shows an error, a refusal, or the same form asking again.",
 }

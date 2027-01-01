@@ -30,6 +30,8 @@ a matching link is not enough. A goal that only asks to read, find, check or rep
 price, text) is DONE once that is visible on the current page: choose DONE, not BLOCKED, and do not click on. BLOCKED means no supported operation can make progress, OR the only useful
 moves repeat a path that recent_actions (url → led_to) show was already followed and came back without
 reaching the goal. Never follow the same path a second time: choose BLOCKED instead.
+A dialog over the page that the goal does not need (an offer to sign in, a newsletter, an app, a survey): CLICK its Close or
+Dismiss first. Scrolling behind it does nothing, and never sign in or sign up there unless the goal asks for it.
 The page shows only the current screen: if the control you need is not in view and `page.scroll` shows more below,
 SCROLL_DOWN to find it before choosing BLOCKED. If FIND_TEXT is offered and the goal names a section, heading or
 item that is not on this screen, use FIND_TEXT to jump there rather than scrolling to it.
@@ -67,7 +69,8 @@ If a required value is missing, return {"text": null}. Otherwise return {"text":
 GOAL_VALUE = """Choose the exact text from the goal to type into the selected field (`field` in state: its label, role
 and current value). Choose the complete value this field needs and nothing more: a city name without "from"/"to",
 a search query without "Search for", the whole date or time for a date or time field. A value that recent_actions show was already typed into another field belongs
-to that field. Choose NONE if the goal contains no value for this field."""
+to that field. A form that asks for "your" name or details means those of the person the goal names. Choose NONE if the
+goal contains no value for this field."""
 
 # A long goal has too many word groups to offer at once: first the part that holds the value, then the value in it.
 GOAL_WHERE = """The goal is split into parts. Choose the part that contains the value to type into the selected field

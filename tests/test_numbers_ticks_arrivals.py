@@ -1,0 +1,51 @@
+"""Numbers in words, a tick that is not put back, and no guess on somebody else's row."""
+
+import pytest
+
+from clearcote_jet.agent import someone_elses, undoes
+from clearcote_jet.describe import as_number, lookalike, unsaved
+
+
+@pytest.mark.parametrize(("said", "typed"), [
+    ("two", "2"), ("TWO", "2"), ("a couple", "2"), ("half a dozen", "6"), ("a dozen", "12"), ("twee", "2"), ("zwölf", "12"),
+    ("twenty-five", "25"), ("thirty", "30"), ("35 degrees", "35"), ("€500", "500"), ("2 green", "2"), ("7", "7"), ("-3", "-3"),
+    ("1.5", "1.5"), ("2 or 3", "2 or 3"), ("two or three", "two or three"), ("green", "green"), ("{{count}}", "{{count}}"),
+    ("", ""), (None, None)])
+def test_a_number_field_gets_digits(said, typed):
+    assert as_number(said) == typed
+
+
+def test_a_tick_this_run_changed_is_not_put_back():
+    page = {"url": "https://x.test/settings"}
+    box = {"kind": "click", "role": "checkbox", "label": "Offers", "checked": "false"}
+    done = [{"kind": "click", "action": "Offers", "url": page["url"], "was": "true", "item": None}]
+    assert undoes(box, page, done)
+    assert not undoes({**box, "checked": "true"}, page, done)  # the page put it back itself: it can be changed again
+    assert not undoes({**box, "label": "Orders"}, page, done) and not undoes(box, page, [])
+    assert not undoes(box, {"url": "https://x.test/other"}, done)
+    assert not undoes({"kind": "click", "label": "Offers"}, page, done)
+
+
+def test_no_guess_on_the_row_of_somebody_else():
+    rows = [{"kind": "click", "label": "Open profile", "item": f"{n} Open profile"} for n in ("Karin Bosch", "Karin Bos")]
+    state = {"actions": rows}
+    assert someone_elses(rows[0], state, ["Karin Bos"]) and not someone_elses(rows[1], state, ["Karin Bos"])
+    assert not someone_elses(rows[0], state, []) and not someone_elses(rows[0], {"actions": rows[:1]}, ["Karin Bos"])
+
+
+def test_a_name_that_only_looks_like_the_one_asked_for():
+    for row in ("Karin Bosch Open profile", "Karim Bos Open profile", "Carin Boss Open profile"):
+        assert lookalike(row, ["Karin Bos"]), row
+    for row in ("Karin Bos Open profile", "karin bos, Delft", "Jan de Wit Open profile", "Room 12", ""):
+        assert not lookalike(row, ["Karin Bos"]), row
+    assert lookalike("#1044 Ann €20", ["#1043"]) and not lookalike("#1043 Ann €20", ["#1043"])
+    assert not lookalike("Green Mugs €8", ["Green Mug"]) and not lookalike(None, ["Karin Bos"])
+
+
+def test_settings_are_saved_after_a_tick():
+    save, ticked = {"kind": "click", "role": "button", "label": "Save changes"}, [{"kind": "click", "action": "Offers", "was": "true"}]
+    state = {"actions": [{"kind": "click", "role": "button", "label": "Cancel"}, save]}
+    assert unsaved("Stop the offers", state, ticked) is save
+    assert unsaved("Turn the offers off but do not save", state, ticked) is None
+    assert unsaved("Stop the offers", state, [*ticked, {"kind": "click", "action": "Save changes"}]) is None
+    assert unsaved("Stop the offers", {"actions": [save, save]}, ticked) is None and unsaved("Stop", state, []) is None
