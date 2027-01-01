@@ -66,6 +66,12 @@ def test_a_click_in_a_search_box_becomes_typing(monkeypatch):
 
     did = []
 
+    class Tab:
+        url = "https://x.test/"
+
+        async def title(self):
+            return "t"
+
     class Session:
         typed = False
 
@@ -86,6 +92,9 @@ def test_a_click_in_a_search_box_becomes_typing(monkeypatch):
         async def settled_markdown(self, page):
             return "x"
 
+        async def lists(self, page):
+            return []
+
     async def choose(state, goal, history):
         base = {"confidence": 0.3, "alternatives": [], "usage": {}, "latency_ms": 1, "clicks": []}
         if history:
@@ -103,5 +112,5 @@ def test_a_click_in_a_search_box_becomes_typing(monkeypatch):
 
     for name, fake in (("choose", choose), ("field_text", text), ("goal_met", met), ("rank_blocks", rank)):
         monkeypatch.setattr(agent, name, fake)
-    asyncio.run(agent.run(Session(), "Search for lamps", page=type("P", (), {"url": "https://x.test/"})()))
+    asyncio.run(agent.run(Session(), "Search for lamps", page=Tab()))
     assert did == [("fill", "lamps")]
