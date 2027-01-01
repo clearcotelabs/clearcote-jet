@@ -8,7 +8,7 @@ from playwright.async_api import Error as PlaywrightError
 
 from .browser import BrowserClosed, StalePage
 from .describe import (Quote, Said, best_list, end_lines, irreversible, needs_asking, only_looks, pending_step, plain, same_control,
-                       searchlike, target_info, why_asked)
+                       searchlike, target_info, turns_page, why_asked)
 from .model import (MAX_RANKED_BLOCKS, NeedsInput, add_usage, answered, choose, estimate_usd, field_context, field_text, goal_met,
                     page_view, rank_blocks, resolve, resolve_redirects, screen_anchor, split_chunks)
 from .questions import MAX_SCROLL_STREAK, MAX_STEPS, MENU_SCROLL_STREAK
@@ -702,9 +702,12 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                     or typed and typed["kind"] == "fill" and typed.get("looked") and _submits(action)
                     and not irreversible(action)):
                 history[-1]["looked"] = True  # a search looks too: the field, and what sends it
+                # Not another page of the same list: that is no other way, and it used up both returns (2027-01-01,
+                # Gutenberg: twice back for "Next", never for "Popular" on the front page).
                 forks += [{"url": state["url"], "label": a["label"], "role": a.get("role"), "p": p, "step": len(history) - 1}
                           for a, p in decision.get("clicks") or [] if p >= FORK_MIN and a["label"] != action["label"]
-                          and a.get("role") == "link" and only_looks(a) and not a.get("frame")]
+                          and a.get("role") == "link" and only_looks(a) and not a.get("frame")
+                          and not turns_page(a)]
             new_state = await look(after=action)
             if action.get("drag") and hasattr(session, "dropped") and await session.dropped(page, action):
                 what, where = action["label"].removeprefix("Drag › ").rsplit(" → ", 1)

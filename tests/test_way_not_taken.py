@@ -4,6 +4,7 @@ import asyncio
 
 from clearcote_jet import agent
 from clearcote_jet.agent import way_not_taken, without_spent_search
+from clearcote_jet.describe import turns_page
 
 FORK = {"url": "https://x.test/", "label": "Popular", "role": "link", "p": 0.3, "step": 0}
 
@@ -38,6 +39,13 @@ def test_a_search_that_led_nowhere_is_not_typed_again():
     assert [a["label"] for a in left["actions"]] == ["Name"]
 
 
+def test_another_page_of_the_same_list_is_no_other_way():
+    for label in ("Next", "Next »", "Pages › Next", "Pages › Archive", "‹ Previous", "Older posts", "2", "Page 12", "»", "Volgende pagina"):
+        assert turns_page({"label": label}), label
+    for label in ("Popular", "Next steps", "Last Christmas", "First aid", "2026", "1984", "Previous winners", "Top 100", ""):
+        assert not turns_page({"label": label}), label
+
+
 class Site:
     """Home has two links; "find more" is a dead end, "Popular" leads to the list."""
     direct, closed, last_diff = False, False, ""
@@ -50,7 +58,7 @@ class Site:
 
     async def observe(self, page, after=None, menus=False):
         link = lambda n, label: {"id": f"e{n}", "node": n, "kind": "click", "role": "link", "label": label}  # noqa: E731
-        names = {"https://x.test/": ["find more", "Popular"]}.get(self.url, [])
+        names = {"https://x.test/": ["find more", "Popular", "Next"]}.get(self.url, [])
         return {"url": self.url, "title": "", "text": self.url, "marker": self.url, "scroll": {},
                 "actions": [link(i + 1, n) for i, n in enumerate(names)]}
 
@@ -87,8 +95,8 @@ def test_a_stuck_run_goes_back_once_and_takes_the_other_link(monkeypatch):
             return {**base, "action": {"kind": "done", "label": "DONE"}, "operation": "DONE", "probability": 1}
         if at.endswith("/all"):
             return {**base, "action": {"kind": "blocked", "label": "BLOCKED"}, "operation": "BLOCKED", "probability": 1}
-        more, popular = state["actions"][:2]
-        return {**base, "action": more, "operation": "CLICK", "probability": 0.6, "clicks": [(more, 0.6), (popular, 0.3)]}
+        more, popular, turn = state["actions"][:3]
+        return {**base, "action": more, "operation": "CLICK", "probability": 0.6, "clicks": [(more, 0.4), (turn, 0.35), (popular, 0.25)]}
 
     async def not_met(*a, **k):
         return False, {}, 0
