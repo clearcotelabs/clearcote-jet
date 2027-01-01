@@ -115,3 +115,32 @@ def test_a_stuck_run_goes_back_once_and_takes_the_other_link(monkeypatch):
     result = asyncio.run(agent.run(site, "Open yesterday's list", page=Tab()))
     assert result["status"] == "done" and site.visits == ["https://x.test/all", "https://x.test/", "https://x.test/top"]
     assert [h["kind"] for h in result["trace"]] == ["click", "back", "click"]
+
+
+def test_a_done_that_a_second_look_doubts_is_not_taken_at_once(monkeypatch):
+    seen = []
+
+    async def choose(state, goal, history):
+        base = {"confidence": 0.3, "alternatives": [], "usage": {}, "latency_ms": 1, "clicks": []}
+        seen.append((state["url"], bool(state.get("doubt"))))
+        if state["url"].endswith("/all") and state.get("doubt"):
+            return {**base, "action": {"kind": "blocked", "label": "BLOCKED"}, "operation": "BLOCKED", "probability": 1}
+        if state["url"] != "https://x.test/":
+            return {**base, "action": {"kind": "done", "label": "DONE"}, "operation": "DONE", "probability": 1}
+        more, popular, _ = state["actions"][:3]
+        return {**base, "action": more, "operation": "CLICK", "probability": 0.6, "clicks": [(more, 0.6), (popular, 0.3)]}
+
+    async def met(goal, history, page, least=0.8):
+        return page["url"].endswith("/top"), {}, 0
+
+    async def nothing(*a, **k):
+        return None, None
+
+    async def rank(goal, blocks):
+        return [], {}
+
+    for name, fake in (("choose", choose), ("goal_met", met), ("answered", nothing), ("rank_blocks", rank)):
+        monkeypatch.setattr(agent, name, fake)
+    result = asyncio.run(agent.run(Site(), "Open yesterday's list", page=Tab()))
+    assert result["status"] == "done" and result["url"] == "https://x.test/top"
+    assert ("https://x.test/all", True) in seen and ("https://x.test/top", True) not in seen

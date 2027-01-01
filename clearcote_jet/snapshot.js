@@ -42,7 +42,14 @@
         !l.parentElement?.closest('[aria-hidden="true"]');
     }) || null;
   };
-  const visible = e => !e.closest('[aria-hidden="true"],[inert]') && (shows(e) || !!drawnBy(e));
+  // The same, without a label tied to it: the transparent box itself takes the click, over a circle drawn behind it.
+  const clear = e => {
+    if (e.tagName!=='INPUT' || !['checkbox','radio'].includes(e.type) || shows(e) || drawnBy(e)) return false;
+    const r=e.getBoundingClientRect();
+    return r.width>10 && r.height>10 && e.checkVisibility({checkVisibilityCSS:true}) && getComputedStyle(e).opacity==='0' &&
+      !!e.parentElement && shows(e.parentElement) && getComputedStyle(e).pointerEvents!=='none';
+  };
+  const visible = e => !e.closest('[aria-hidden="true"],[inert]') && (shows(e) || !!drawnBy(e) || clear(e));
   // Where a control is pressed: itself, or the label that stands for it. Not a link or button inside that label
   // ("I accept the <a>terms</a>"): pressing those does something else.
   const face = e => drawnBy(e) || e;
@@ -129,7 +136,7 @@
   cache.box=(id,kind)=>{
     const e=cache.nodes.get(id);
     if (!e?.isConnected || e.matches(':disabled') || e.closest('[aria-disabled="true"],[inert]') ||
-        !(shows(e) || drawnBy(e))) return null;
+        !(shows(e) || drawnBy(e) || clear(e))) return null;
     if (kind==='fill' && (e.readOnly || e.getAttribute('aria-readonly')==='true')) return null;
     const b=face(e).getBoundingClientRect();
     // A date field's right end is its calendar icon, which opens a picker outside the page: keep off it.
@@ -299,10 +306,26 @@
       if (r.width<24 || r.height<24 || r.width*r.height>innerWidth*innerHeight/3) continue;
       pairs.push([card,card]);
     }
+    // Buttons a row shows only while pointed at (the × of a to-do). The row is never clicked to get at them.
+    const inRow=new Map();
+    for (const b of deepAll('li button,tr button,[role="row"] button,[role="listitem"] button')) {
+      if (shown(b) || b.matches(':disabled') || b.closest('nav,header,footer,[role="navigation"],[role="menubar"],details,[aria-hidden="true"]')) continue;
+      const row=b.closest('li,tr,[role="row"],[role="listitem"]');
+      const what=name(b).replace(/\s+/g,' ').trim() || (String(b.className).match(/delete|destroy|remove|edit|close/i)||[''])[0].toLowerCase();
+      if (!row || !what || !usable(row) || row.getBoundingClientRect().height>300 || row.querySelectorAll('button').length>6) continue;
+      inRow.set(b,[row,what]);
+    }
     // First what a scroll box hides (those controls are visible, only scrolled away), so that none of them is taken
     // for a link in a closed menu that happens to contain the box.
     const out=clipped(40), taken=new Set(out.map(o=>cache.nodes.get(o.node)));
     const limit=out.length+60;
+    for (const [b,[row,what]] of inRow) {
+      if (taken.has(b) || out.length>=limit) continue;
+      taken.add(b);
+      const text=(row.innerText||'').replace(/\s+/g,' ').trim().slice(0,60) || 'Row';
+      out.push({node:identity(b),role:'button',kind:'click',value:'',menu:identity(row),menu_link:true,
+        label:text+' › '+what,guard:JSON.stringify(cache.guard(b))});
+    }
     for (const [t,panel] of pairs) {
       const menu=(name(t)||'Menu').replace(/\s+/g,' ').trim().slice(0,60);
       for (const e of panel.querySelectorAll('a[href],[role="menuitem"],[role="link"]')) {
@@ -542,7 +565,8 @@
       if (!pinnedStrip(deepPoint(x,y), e)) continue;
       covered=true;
     }
-    picked.push({e,rname,covered,label:pageLabel(e,(name(e)||rname).replace(/\s+/g,' '))});
+    const next=clear(e) && e.nextElementSibling?.matches('label:not([for])') ? e.nextElementSibling.textContent.trim().slice(0,100) : '';
+    picked.push({e,rname,covered,label:pageLabel(e,(name(e)||next||rname).replace(/\s+/g,' '))});
   }
   // Clickable things with no role: an icon with a title or aria-label (a pencil "Edit" in a table row), a <div> with
   // a click handler attribute. A pointer cursor says they can be clicked; a name says what they do. The outermost
@@ -617,6 +641,8 @@
       const value=e.getAttribute('aria-'+key);
       if (value!==null) base[key]=value;
     }
+    // A section that is open already: another click hides what is in it (2027-01-01, kubernetes.io).
+    if (e.tagName==='SUMMARY' && e.parentElement?.tagName==='DETAILS' && !('expanded' in base)) base.expanded=String(e.parentElement.open);
     if (['checkbox','radio'].includes(e.type)) base.checked=String(e.checked);
     if (e.hasAttribute('aria-pressed')) base.pressed=e.getAttribute('aria-pressed');
     const isSecret=secret(e);
@@ -631,7 +657,12 @@
           (rname==='combobox' && ['INPUT','TEXTAREA'].includes(e.tagName)));
       const value=isSecret || e.tagName==='BUTTON' ? '' : 'value' in e ? String(e.value) :
         e.isContentEditable || rname==='combobox' ? e.innerText.trim() : '';
-      actions.push({...base,kind:editable?'fill':'click',value});
+      const searches=editable && (/^(q|query|search|keywords?|zoek\w*|such\w*)$/i.test(e.name||'') || !!e.closest('[role=search],form[action*=search]'));
+      // A field on its own, with no form and no button beside it: only Enter does something with what is typed (a to-do list).
+      let block=e.parentElement; while (block && ['LABEL','SPAN'].includes(block.tagName)) block=block.parentElement;
+      const adds=editable && !searches && rname==='textbox' && e.tagName==='INPUT' && !e.form && !!e.placeholder && !!block &&
+        !block.querySelector('button,[role=button],input[type=button],input[type=submit]');
+      actions.push({...base,kind:editable?'fill':'click',value,...(searches ? {searches:true} : {}),...(adds ? {adds:true} : {})});
       // Not for a date field: what a click there opens is the browser's own picker, which is not part of the page.
       if (editable && rname!=='datefield') actions.push({...base,kind:'click',value,label:'Open '+base.label});
     }
