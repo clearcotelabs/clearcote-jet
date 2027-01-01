@@ -152,6 +152,7 @@ def page_view(page, history):
         "page": {**{k: page[k] for k in ("url", "title", "text")},
                  **({"scroll": scroll_gauge(page["scroll"])} if page.get("scroll") else {})},
         **({"sorted_list": page["ranking"]} if page.get("ranking") else {}),  # rank.py: sorted in code, a fact
+        **({"second_look": page["doubt"]} if page.get("doubt") else {}),
         "elements": [element_line(e) for e in elements],
         "recent_actions": [
             # url/led_to let the model see when it goes round in circles.

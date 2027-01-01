@@ -37,6 +37,7 @@ UNSURE_CLICK = 0.5
 # first one leads to yesterday's list: 6 of 21 runs got there).
 FORK_MIN = 0.15
 MAX_RETURNS = 2  # per run
+MAX_DOUBTS = 2  # times per run a DONE is looked at again
 SURE_UNDO = 0.9  # a tick put on or off is only put back when the model is this sure it was wrong
 MAX_ANSWER_CHECKS = 3  # per run, and at most once per page: each is one text-model request
 
@@ -401,6 +402,7 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
     named = goal_names(goal)
     names = named if hasattr(session, "has_text") else []
     dead_scroll = None  # (page state, id) of a scroll that moved nothing
+    doubts = {}  # page -> what a second look at it said, where DONE was not believed
     no_value = {}  # page -> a field on it the goal has no value for
     kept = set()  # (page, label) of ticks left as this run put them
     counter = None  # the number the last click on a + or - button moved: see _counted
@@ -456,6 +458,8 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                 fact = "1 page opened so far: " + "; ".join(f"{n} ({v[1]})" for n, v in seen.values())
             if fact:
                 state = {**state, "ranking": fact}
+        if doubt := doubts.get(_page_of(state["url"])):
+            state = {**state, "doubt": doubt}
         extra = list(keys)
         last = history[-1] if history else None
         # Any field takes Enter where the run is stuck: a name typed in place has no button to save it.
@@ -610,6 +614,23 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                 wait = getattr(session, "wait_for_change", None)  # a scripted test session may not have it
                 if wait and await wait(page, state, BLOCKED_WAIT_SECONDS):
                     state, verdict = await look(), None
+                    continue
+            if (operation == "DONE" and history and len(doubts) < MAX_DOUBTS and _page_of(state["url"]) not in doubts
+                    and all(h["kind"] in ("scroll", "find", "wait", "back") or h.get("looked") for h in history)):
+                # A page that is nearly the one asked for reads as done (2027-01-01, sites it had not seen: 8 of 120 runs
+                # ended on a wrong page). One more question; only where the run just looked around, so that going on
+                # cannot do anything twice.
+                try:
+                    met, used, took = await goal_met(goal, history, state, least=0.5)
+                except Exception:  # noqa: BLE001  a bonus: without an answer DONE stands
+                    met, used, took = True, {}, 0
+                add_usage(decide_usage, used)
+                timing["decide_ms"] += took
+                if not met:
+                    doubts[_page_of(state["url"])] = (
+                        "This page was checked and is probably not what the goal asks for: compare its title and address "
+                        "with the goal, and look for the exact page or item. DONE only if it is right after all.")
+                    state, verdict = {**state, "doubt": doubts[_page_of(state["url"])]}, None
                     continue
             if operation in {"DONE", "BLOCKED"}:
                 # The same verdict twice in a row on the same URL stands even if the page is still changing (late
