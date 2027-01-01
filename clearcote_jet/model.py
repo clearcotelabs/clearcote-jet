@@ -1,6 +1,7 @@
 """The decision model picks operation + target in one request; typed values come from the goal's own words
 (or, if configured, from any OpenAI-compatible text model)."""
 
+import contextlib
 import asyncio
 import json
 import math
@@ -221,13 +222,17 @@ async def choose(page, goal, history):
     else:
         action = controls.get(operation) or {"id": operation, "kind": operation.lower(), "label": operation}
         probability = operation_answer["probabilities"][operation]
-    fallback = None
+    fallback, clicks = None, target_probabilities if operation == "CLICK" else {}
+    if operation == "TYPE_TEXT" and "CLICK" in targets:
+        with contextlib.suppress(ValueError, KeyError, TypeError):  # a search that finds nothing: the links were there
+            clicks = validate_choice(result["answers"].get("click_target", {}), targets["CLICK"])["probabilities"]
     if operation == "BLOCKED" and "CLICK" in targets:
         # The click target head is answered in the same request: the clicks the model rates best (weighted by how
         # much clicking had at all), for the loop to try the best untried one before giving up.
         try:
             click = validate_choice(result["answers"].get("click_target", {}), targets["CLICK"])
             weight = operation_answer["probabilities"].get("CLICK", 0)
+            clicks = click["probabilities"]
             fallback = [{"action": targets["CLICK"][i], "probability": round(weight * p, 3)}
                         for i, p in sorted(click["probabilities"].items(), key=lambda kv: -kv[1])[:5]]
         except (ValueError, KeyError, TypeError):
@@ -246,6 +251,8 @@ async def choose(page, goal, history):
             for i, p in sorted(target_probabilities.items(), key=lambda kv: -kv[1])[1:3]
             if p >= 0.01
         ],
+        # The clicks it rates best among all clicks, taken or not: where a run got stuck, the way not taken is tried.
+        "clicks": [(targets["CLICK"][i], p) for i, p in sorted(clicks.items(), key=lambda kv: -kv[1])[:5]],
         "usage": result.get("usage", {}),
         "latency_ms": round((time.perf_counter() - started) * 1000),
         **({"fallback": fallback} if fallback else {}),

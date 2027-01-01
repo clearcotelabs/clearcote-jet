@@ -31,6 +31,11 @@ FALLBACK_MIN = 0.02
 # answers the goal: the text model checks that page first. On 2026-12-15 every goal-named click came at 1.0 and every
 # click that wandered off the right page ("Homepage" after "Learn more") at 0.02-0.36.
 UNSURE_CLICK = 0.5
+# A link passed over for another one, though it had at least this much of the clicks' weight, is worth going back for
+# when the run gets stuck (2026-12-31, gutenberg.org: "Popular" 0.28-0.37 against "find more" 0.38-0.47, and only the
+# first one leads to yesterday's list: 6 of 21 runs got there).
+FORK_MIN = 0.15
+MAX_RETURNS = 2  # per run
 MAX_ANSWER_CHECKS = 3  # per run, and at most once per page: each is one text-model request
 
 
@@ -38,6 +43,26 @@ def _hidden(action):
     """A control offered only when the run is stuck: a link in a closed menu, or one scrolled away in a scroll box."""
     return action.get("menu") is not None or action.get("panel") is not None or any(
         action.get(k) for k in ("jump", "card", "to_end", "drag", "gesture", "below"))
+
+
+def way_not_taken(forks, history):
+    """The best click passed over on an earlier page, to go back for, or None. `forks`: [{url, label, role, p, step}],
+    `step` the number of steps done before that choice. Only where every step since then only looked around: going back
+    after a form was filled in or something was changed could lose it, or do it twice."""
+    tried = {(_page_of(h.get("url")), h.get("action")) for h in history}
+    open_ = [f for f in forks if (_page_of(f["url"]), f["label"]) not in tried and all(
+        h["kind"] in ("scroll", "find", "wait", "back") or h.get("looked")
+        for h in history[f["step"]:])]
+    return max(open_, key=lambda f: f["p"], default=None)
+
+
+def without_spent_search(state, history):
+    """`state` without the search box whose search led nowhere: the run went back after it, and would type the same
+    words again (2026-12-31 python.org: its second chance went to the same empty results, 3 of 5)."""
+    back = max((i for i, h in enumerate(history) if h["kind"] == "back"), default=0)
+    spent = {h["action"] for h in history[:back] if h["kind"] == "fill" and h.get("looked")}
+    actions = [a for a in state["actions"] if not (a.get("kind") == "fill" and a["label"] in spent)]
+    return {**state, "actions": actions} if spent else state
 
 
 def _with_named(state, goal):
@@ -353,6 +378,7 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
     sought = {}  # name -> how many pages it was looked up on, further down, before turning to the next page
     picked = {}  # page of an item -> (the list it was opened from, its name there)
     seen, returned = {}, set()  # page -> (title, value) of what was opened to compare; pages gone back to for it
+    forks, went_back, forced = [], 0, None  # links passed over; times gone back for one; the one to take now
     redrawn = {}  # (page, label) -> times a click came too late because the page had replaced the control
     ranked = None  # (page, line, first names) of the last list that could be sorted; kept on the pages opened from it
 
@@ -362,7 +388,7 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
             state = await session.observe(page, after=after, menus=True)
         else:
             state = await session.observe(page, after=after)
-        state = _with_named(state, goal)
+        state = without_spent_search(_with_named(state, goal), history)
         if ranks:
             here = _page_of(state["url"])
             step = history[-1] if history else None
@@ -400,6 +426,32 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                                                                   if searchlike(last) else "(saves what was just typed there)")})
         return {**state, "actions": state["actions"] + extra} if extra else state
 
+    async def go_back():
+        """Stuck: back to the page where another link looked likely too, to take that one next. False if there is none."""
+        nonlocal state, verdict, learn, went_back, forced
+        fork = way_not_taken(forks, history) if went_back < MAX_RETURNS and hasattr(session, "goto") else None
+        if not fork:
+            return False
+        went_back += 1
+        here = state["url"]
+        try:
+            await session.goto(page, fork["url"])
+        except PlaywrightError:  # the page does not load any more: stuck where the run was
+            if session.is_gone(page):
+                raise
+            return False
+        history.append({"step": len(history) + 1, "action": f"Go back to try {fork['label']!r} instead", "kind": "back",
+                        "role": None, "text": None, "text_source": None, "probability": round(fork["p"], 3),
+                        "alternatives": [], "confidence": None, "decide_ms": 0, "at_ms": ms(), "url": here,
+                        "target": None, "page_changed": True, "led_to": fork["url"]})
+        if on_step and inspect.isawaitable(reported := on_step(each_string(history[-1], fill.mask)
+                                                              if fill and fill.secret else history[-1])):
+            await reported
+        # a skill would learn the detour; and the other link may be in a menu
+        learn, verdict, forced = False, None, fork
+        state = await look()
+        return True
+
     try:
         state = await look()
         first_text = state["text"]
@@ -408,7 +460,14 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
             if decisions >= max_steps * 2 or len(history) >= max_steps:
                 status, detail = "budget", f"{len(history)} actions / {decisions} decisions"
                 break
-            decision = await choose(state, anchored(goal, start_url, state["url"]), history)
+            way = forced and next((a for a in state["actions"] if a.get("kind") == "click" and a["label"] == forced["label"]
+                                   and a.get("role") == forced["role"]), None)
+            if way:
+                decision = {"action": way, "operation": "CLICK", "probability": round(forced["p"], 3), "confidence": None,
+                            "alternatives": [], "clicks": [], "usage": {}, "latency_ms": 0}
+            else:
+                decision = await choose(state, anchored(goal, start_url, state["url"]), history)
+            forced = None
             decisions += 1
             timing["decide_ms"] += decision["latency_ms"]
             add_usage(decide_usage, decision["usage"])
@@ -517,6 +576,8 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                                       Quote(getattr(session, "last_diff", ""), bare=True), "]"))  # what changed
                     state = await look()
                     continue
+                if operation == "BLOCKED" and await go_back():
+                    continue
                 status = operation.lower()
                 break
             verdict = None
@@ -543,6 +604,8 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                 # the clicks that retrace a path; with no other control left, the run is blocked, not out of budget.
                 state = {**state, "actions": [a for a in state["actions"] if not _retraces(a, state, history)]}
                 if any(a.get("kind") in ("click", "fill", "select") for a in state["actions"]):
+                    continue
+                if await go_back():
                     continue
                 status, detail = "blocked", "The only moves left repeat a path already taken."
                 break
@@ -634,6 +697,14 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                 "url": state["url"],  # where the action happened; with led_to, the model can see navigation circles
                 "target": target_info(action, state["actions"]),  # how a skill finds this control again
             })
+            typed = history[-2] if len(history) > 1 else None
+            if (action["kind"] == "click" and only_looks(action) or action["kind"] == "fill" and searchlike(history[-1])
+                    or typed and typed["kind"] == "fill" and typed.get("looked") and _submits(action)
+                    and not irreversible(action)):
+                history[-1]["looked"] = True  # a search looks too: the field, and what sends it
+                forks += [{"url": state["url"], "label": a["label"], "role": a.get("role"), "p": p, "step": len(history) - 1}
+                          for a, p in decision.get("clicks") or [] if p >= FORK_MIN and a["label"] != action["label"]
+                          and a.get("role") == "link" and only_looks(a) and not a.get("frame")]
             new_state = await look(after=action)
             if action.get("drag") and hasattr(session, "dropped") and await session.dropped(page, action):
                 what, where = action["label"].removeprefix("Drag › ").rsplit(" → ", 1)
@@ -675,9 +746,13 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                 state = await look()
             last = history[-3:]
             if len(last) == 3 and all(not h["page_changed"] and h["kind"] != "wait" for h in last):
+                if await go_back():
+                    continue
                 status, detail = "blocked", "Three actions in a row did not change the page."
                 break
             if len(history) >= MAX_SCROLL_STREAK and all(h["kind"] == "scroll" for h in history[-MAX_SCROLL_STREAK:]):
+                if await go_back():
+                    continue
                 status, detail = "blocked", f"Scrolled {MAX_SCROLL_STREAK} times in a row without finding the goal."
                 break
         elapsed = ms()
