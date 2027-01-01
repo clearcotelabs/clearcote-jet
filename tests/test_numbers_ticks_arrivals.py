@@ -73,7 +73,7 @@ def test_a_click_in_a_search_box_becomes_typing(monkeypatch):
             return "t"
 
     class Session:
-        typed = False
+        direct, closed, last_diff = False, False, ""
 
         async def observe(self, page, after=None, menus=False):
             box = {"node": 1, "role": "searchbox", "value": ""}
