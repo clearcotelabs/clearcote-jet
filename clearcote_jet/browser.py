@@ -1127,6 +1127,21 @@ class Session:
         self.check_open(page)
         await page.goto(url, wait_until="domcontentloaded")
 
+    async def links(self, page):
+        """Every link of the page by name and address, menus and what is off screen included: [{label, url}]."""
+        self.check_open(page)
+        return await page.evaluate("""() => {
+          const out = [], seen = new Set();
+          for (const a of document.querySelectorAll('a[href]')) {
+            const label = (a.getAttribute('aria-label') || a.textContent || '').replace(/\\s+/g, ' ').trim();
+            if (!label || label.length > 120 || !/^https?:$/.test(a.protocol) || a.hasAttribute('download')) continue;
+            const key = label + '|' + a.href;
+            if (!seen.has(key)) { seen.add(key); out.push({label, url: a.href}); }
+            if (out.length >= 1500) break;
+          }
+          return out;
+        }""")
+
     async def run_js(self, page, code):
         """A step's own JavaScript, run as the page's scripts run (not in the isolated world): statements, awaited."""
         self.check_open(page)

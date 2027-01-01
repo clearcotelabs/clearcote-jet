@@ -236,6 +236,27 @@ def turns_page(action):
     return label.startswith("Pages › ") or bool(TURNS_PAGE.fullmatch(label.split(" › ")[-1]))
 
 
+GENERAL = set("""open opens show find look page pages about with that this from where what which have into their there the and
+ for van het een met over naar open documentation docs reference guide manual website site section information list view
+ read more learn goal chapter article""".split())
+
+
+def _stems(text):
+    words = re.findall(r"[^\W_]{3,}", re.sub(r"(?<=[a-z])(?=[A-Z])", " ", text).lower()) + re.findall(r"[^\W_]{3,}", text.lower())
+    return {re.sub(r"(?:ies|es|s|y|e)$", "", w) if len(w) > 4 else w for w in words if w not in GENERAL}
+
+
+def named_alike(goal, links, limit=6):
+    """The links whose names share the goal's own words, closest first: each word shared counts, each other word takes off
+    a little ("Generics" before "More on Functions: Generic Functions")."""
+    wanted, rated = _stems(goal), []
+    for link in links:
+        words = _stems(link["label"])
+        if shared := len(words & wanted):
+            rated.append((shared - 0.25 * len(words - wanted), link))
+    return [link for _, link in sorted(rated, key=lambda r: -r[0])[:limit]]
+
+
 SEARCHLIKE = re.compile(r"\b(search|find|query|look ?up|filter|zoek\w*|such(?:e|en)|buscar|recherch\w*)\b", re.I)
 
 
