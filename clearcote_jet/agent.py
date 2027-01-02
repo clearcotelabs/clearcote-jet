@@ -972,7 +972,7 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                     continue
                 if operation == "DONE" and await nearer():
                     continue
-                if operation == "DONE" and doubts.get(_page_of(state["url"]), UNSENT) != UNSENT and just_looked(history):
+                if operation == "DONE" and doubts.get(_page_of(state["url"]), UNSENT) != UNSENT:
                     # Doubted, and called done again. 2027-01-02, sites not seen before: 6 of 11 wrong endings were doubted
                     # like this, and a better link had often been on screen. One try; no better, and the run ends here.
                     first = {"url": state["url"], "label": state.get("title") or state["url"], "on": state["url"]}
@@ -1246,7 +1246,7 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                     continue
                 status, detail = "blocked", f"Scrolled {MAX_SCROLL_STREAK} times in a row without finding the goal."
                 break
-        if settled and status in ("blocked", "budget") and just_looked(history):
+        if settled and status in ("blocked", "budget") and (detour is not None or just_looked(history)):
             # The other page was no better: end on the one the run had already found.
             if _page_of(state["url"]) == _page_of(settled["url"]) or await open_instead(settled):
                 status, detail = "done", "the page found first is the closest to what the goal asks for"
