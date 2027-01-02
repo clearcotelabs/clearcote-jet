@@ -774,6 +774,22 @@ def in_state(page, most=40):
             if e.get("value") or any(k in e for k in ("checked", "selected", "pressed", "filled"))][:most]
 
 
+TWICE_MIN = 0.6
+
+
+async def twice(goal, history, page, label):
+    """(would pressing the button that was just pressed do a second time what it already did, usage, milliseconds)"""
+    p, used, took = await yes_no(
+        {"goal": goal, "steps": _steps(history), "button": label, "page": _shown(page)},
+        twice="The last of `steps` pressed `button`. Did that press already do what the button is for (the page confirms it, "
+              "or shows its result), so that pressing it again would do the same thing a second time, which `goal` does not "
+              "ask for? No when `page` shows a next step, more items to load, or an error after the press.",
+        short="Does `goal` ask for a number (two, 3, a pair) of the very thing `button` adds or does, and is that number higher "
+              "than what `steps` and `page` show so far? No when the number in `goal` counts something else, such as the "
+              "items to look at or compare first.")
+    return p["twice"] >= TWICE_MIN and p["short"] < 0.5, used, took
+
+
 async def second_look(goal, history, page):
     """(does DONE look right, the answers, usage, milliseconds), in one request."""
     body = {"model": decide_model(),

@@ -37,3 +37,19 @@ def test_what_is_ticked_or_filled_in_is_shown():
     lines = model.in_state({"actions": [tick, name, link]})
     assert len(lines) == 2 and "checked=True" in lines[0] and 'value="Ann"' in lines[1]
     assert model.in_state({}) == []
+
+
+@pytest.mark.parametrize("p, short, double", [(0.9, 0.1, True), (0.3, 0.1, False), (0.9, 0.9, False)])  # the last: three mugs, one so far
+def test_pressing_the_same_button_again_is_asked_about(monkeypatch, p, short, double):
+    async def yes_no(state, **questions):
+        assert state["button"] == "Add to cart" and set(questions) == {"twice", "short"}
+        return {"twice": p, "short": short}, {}, 0
+
+    monkeypatch.setattr(model, "yes_no", yes_no)
+    page = {"url": "u", "title": "t", "text": "Added to your cart"}
+    assert asyncio.run(model.twice("Put it in the cart", [], page, "Add to cart"))[0] is double
+
+
+def test_add_to_cart_is_not_a_button_to_press_again_and_again():
+    from clearcote_jet.agent import stepper
+    assert all(stepper(x) for x in ("+", "Add guest", "More", "Increase")) and not stepper("Add to cart") and not stepper("Save")

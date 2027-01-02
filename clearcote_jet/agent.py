@@ -14,7 +14,7 @@ from .describe import (Quote, Said, as_number, best_list, end_lines, irreversibl
                        only_looks, pending_step, plain, same_control, searchlike, starts_over, target_info, turns_page, typed_in_vain, unclear,
                        uncalculated, unlisted, unsaved, unsearched, why_asked, without_unit)
 from .model import (MAX_RANKED_BLOCKS, MET_MIN, RISKY_MIN, UNFINISHED_MIN, NeedsInput, add_usage, answered, choose, estimate_usd, field_context, field_text, goal_met,
-                    page_view, quote_for, rank_blocks, second_look, resolve, resolve_redirects, risky, screen_anchor, split_chunks, unfinished, weigh,
+                    page_view, quote_for, rank_blocks, second_look, resolve, resolve_redirects, risky, screen_anchor, split_chunks, twice, unfinished, weigh,
                     why_stopped)
 from .questions import MAX_SCROLL_STREAK, MAX_STEPS, MENU_SCROLL_STREAK, UNSENT
 from .rank import opened, ranking, ranks_by, same_item, value
@@ -218,6 +218,11 @@ def goal_times(goal):
 STEPPER = re.compile(r"\b(more|less|fewer|plus|minus|add|increase|decrease|increment|decrement|raise|lower|up|down|meer|minder|"
                      r"mehr|weniger|más|menos|augmenter|diminuer)\b|^\W*[+\-−–]\W*$", re.I)
 _WORDS = re.compile(r"\S+")
+
+
+def stepper(label):
+    """A button to press more than once: "+", "Add guest", "More". Not "Add to cart" (pressed twice, 2027-01-02)."""
+    return bool(STEPPER.search(label)) and len(label.split()) < 3
 
 
 def _counted(before, after, action):
@@ -469,6 +474,7 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
     items, learned, pending, approved = [], None, None, None
     capture = session.capture_json(page) if learn else None
     reason = quote = None  # why it stopped (model.STOPPED and others), for the caller; the line of the page that answers
+    pressed_twice = {}  # (steps done, button): would pressing it once more do the same thing twice?
     before_entry, doubted_at = None, -1  # the page's text before the last values were entered; steps done at the last doubt
     finish_checked, risks = set(), {}  # pages where DONE was checked for a press left out; (page, label, row) -> may be final
     # Pages where the links inside closed menus (and the controls scrolled away inside a scroll box of their own) are
@@ -774,7 +780,7 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
             again = (operation == "CLICK" and history and history[-1]["kind"] == "click" and history[-1]["page_changed"]
                      and history[-1]["action"] == action["label"] and history[-1]["url"] == state["url"]
                      and history[-1].get("role") == "button" and not only_looks(action)
-                     and not STEPPER.search(action["label"]) and not _short_of_count(goal, history, state))
+                     and not stepper(action["label"]) and not _short_of_count(goal, history, state))
             if ((operation == "BLOCKED" or again or operation == "TYPE_TEXT" and starts_over(action, state, history)) and state["marker"] not in asked_met
                     and any(h["kind"] in ("click", "fill", "select", "key") for h in history)):
                 # Nothing left to do is not the same as stuck: ask before waiting, looking further or guessing. And
@@ -791,6 +797,21 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                         continue
                     status, detail = "done", "every part of the goal has a step that did it"
                     break
+            if again:
+                # "The most expensive one" can't be confirmed on one product's page, and the button was pressed twice, as the
+                # question above is asked once per page (2027-01-02, 5 of 7 runs). The answer is kept for this
+                # press. Without the button on offer the model goes on, or says DONE.
+                press = (len(history), action["label"])
+                if press not in pressed_twice:
+                    try:
+                        pressed_twice[press], used, took = await twice(goal, history, state, action["label"])
+                    except Exception:  # noqa: BLE001  a bonus, as above
+                        pressed_twice[press], used, took = False, {}, 0
+                    add_usage(decide_usage, used)
+                    timing["decide_ms"] += took
+                if pressed_twice[press]:
+                    state, verdict = {**state, "actions": [a for a in state["actions"] if a is not action]}, None
+                    continue
             if operation == "BLOCKED" and submitted and submitted[0] == _page_of(state["url"]):
                 # A form was just sent from this page and the server has not answered yet (a sign-in redirects only
                 # then): give it until SUBMIT_WAIT_SECONDS after the click before looking for other ways or giving up.
