@@ -1103,7 +1103,7 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                     if pending_text and pending_text[0] == key:
                         text, text_info = pending_text[1], pending_text[2]
                     else:
-                        kind = None
+                        kind = maybe = None
                         if (action["kind"] == "fill" and not action.get("date") and not SLOT.search(goal or "")  # {{slots}}: the values are given
                                 and not searchlike({**action, "action": action["label"]})):
                             # "Random, unique values": made in code, once per run (values.py). A model asked for
@@ -1114,13 +1114,18 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                                     add_usage(decide_usage, used)
                                     timing["value_ms"] += took
                                 if invent:
-                                    kind, used, took = await made_up_kind(context, KINDS)
+                                    kind, maybe, used, took = await made_up_kind(context, KINDS)
                             except Exception:  # noqa: BLE001  without an answer the goal's own words are used, as before
-                                invent, kind = bool(invent), None
+                                invent, kind, maybe = bool(invent), None, None
+                        if not kind:
+                            try:
+                                text, text_info = await field_text(context)
+                            except NeedsInput:
+                                if not maybe:
+                                    raise
+                                kind = maybe  # the goal holds no value for it after all, and asks for made-up ones
                         if kind:
                             text, text_info = made.value(kind), {"model": "made up", "latency_ms": took, "usage": used, "billed": True}
-                        else:
-                            text, text_info = await field_text(context)
                         text_calls += 1
                         timing["value_ms"] += text_info["latency_ms"]
                         add_usage(decide_usage if text_info.get("billed") else text_usage,

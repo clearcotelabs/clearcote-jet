@@ -402,7 +402,8 @@ async def asks_made_up(goal):
 
 async def made_up_kind(context, kinds):
     """For a goal that asks for made-up values: which of `kinds` ({kind: description}) the selected field takes, or None
-    where the goal gives this field's value itself or the field is none of them. -> (kind, usage, milliseconds)"""
+    where the goal gives this field's value itself or the field is none of them. `maybe` is the likeliest kind where that
+    was not sure enough: for a field the goal turns out to hold no value for. -> (kind, maybe, usage, milliseconds)"""
     started = time.perf_counter()
     criteria = {"GIVEN": "The goal itself states the value for this field (an address, name or text written in the goal).",
                 "OTHER": "None of these: a search box, a date, a number, a phone number, a street, a message or anything else.",
@@ -417,7 +418,9 @@ async def made_up_kind(context, kinds):
     answer = validate_choice(result["answers"].get("value", {}), criteria)
     p = answer["probabilities"]
     kind = answer["choice"] if answer["choice"] in kinds and p[answer["choice"]] >= 0.5 and p["GIVEN"] < GIVEN_MAX else None
-    return kind, result.get("usage", {}), round((time.perf_counter() - started) * 1000)
+    best = max(kinds, key=lambda k: p[k])
+    maybe = best if p[best] >= 0.2 and max(p["GIVEN"], p["OTHER"]) < 0.5 else None
+    return kind, maybe, result.get("usage", {}), round((time.perf_counter() - started) * 1000)
 
 
 async def field_text(context):

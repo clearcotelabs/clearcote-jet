@@ -28,12 +28,12 @@ def test_the_address_can_be_given_a_domain_that_receives_mail(monkeypatch):
     assert MadeUp().value("email").endswith("@inbox.test")
 
 
-def made_up(monkeypatch, asks, kind):
+def made_up(monkeypatch, asks, kind, maybe=None):
     async def asks_made_up(goal):
         return asks, {"input_tokens": 10}, 1
 
     async def made_up_kind(context, kinds):
-        return kind, {"input_tokens": 10}, 1
+        return kind, maybe, {"input_tokens": 10}, 1
 
     monkeypatch.setattr(agent, "asks_made_up", asks_made_up)
     monkeypatch.setattr(agent, "made_up_kind", made_up_kind)
@@ -63,3 +63,16 @@ def test_any_other_goal_is_as_before(monkeypatch):
     session = Session()
     result = asyncio.run(agent.run(session, "Reader A-4417", page=Page()))
     assert session.acts == [("fill", "A-4417")] and "made_up" not in result and calls["value"] == 1
+
+
+def test_a_field_the_goal_has_no_value_for_gets_the_likeliest_made_up_one(monkeypatch):
+    script(monkeypatch, decision("TYPE_TEXT", FIELD), decision("DONE"))
+    made_up(monkeypatch, True, None, maybe="full_name")
+
+    async def field_text(context):
+        raise agent.NeedsInput("Item")
+
+    monkeypatch.setattr(agent, "field_text", field_text)
+    session = Session()
+    result = asyncio.run(agent.run(session, "Fill in the form with random, unique values", page=Page()))
+    assert result["made_up"] == {"full_name": session.acts[0][1]} and " " in session.acts[0][1]
