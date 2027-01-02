@@ -42,13 +42,21 @@ Jet did, how sure it was, and how long it took to decide. [Watch the MP4](docs/d
 ## Try it in two minutes
 
 ```bash
+pip install clearcote-jet
+export TYPESAFE_API_KEY=...    # or OPENROUTER_API_KEY; in PowerShell: $env:TYPESAFE_API_KEY="..."
+clearcote-jet run --url https://www.gov.uk/ --goal "Find the next bank holiday in England and Wales"
+```
+
+Or with the examples, from the source:
+
+```bash
 git clone https://github.com/clearcotelabs/clearcote-jet && cd clearcote-jet
 pip install -e .
 cp .env.example .env          # add TYPESAFE_API_KEY, or OPENROUTER_API_KEY
 python examples/run_task.py   # watch it find the next UK bank holiday, cursor drawn
 ```
 
-Just the library: `pip install git+https://github.com/clearcotelabs/clearcote-jet`.
+The newest code, before it is on PyPI: `pip install git+https://github.com/clearcotelabs/clearcote-jet`.
 
 ## What it did in our runs
 
