@@ -10,15 +10,16 @@ from urllib.parse import urlsplit
 from playwright.async_api import Error as PlaywrightError
 
 from .browser import BrowserClosed, StalePage
-from .describe import (Quote, Said, as_number, best_list, end_lines, irreversible, lookalike, named_alike, needs_asking, next_of,
+from .describe import (Quote, Said, as_number, best_list, end_lines, human_check, irreversible, lookalike, named_alike, needs_asking, next_of,
                        only_looks, pending_step, plain, same_control, searchlike, starts_over, target_info, turns_page, typed_in_vain, unclear,
                        uncalculated, unlisted, unsaved, unsearched, why_asked, without_unit)
-from .model import (KIND_MIN, MAX_RANKED_BLOCKS, MET_MIN, NEIGHBOUR_MIN, RISKY_MIN, UNFINISHED_MIN, NeedsInput, add_usage, answered, choose, estimate_usd, field_context, field_text, finished, goal_met,
+from .model import (KIND_MIN, asks_made_up, is_human_check, made_up_kind, MAX_RANKED_BLOCKS, MET_MIN, NEIGHBOUR_MIN, RISKY_MIN, UNFINISHED_MIN, NeedsInput, add_usage, answered, choose, estimate_usd, field_context, field_text, finished, goal_met,
                     page_view, quote_for, rank_blocks, second_look, resolve, resolve_redirects, risky, screen_anchor, split_chunks, twice, unfinished, weigh,
                     why_stopped)
 from .questions import MAX_SCROLL_STREAK, MAX_STEPS, MENU_SCROLL_STREAK, NEXT_DOOR, OTHER_KIND, UNSENT
 from .rank import opened, ranking, ranks_by, same_item, value
 from .shortcut import find_shortcut
+from .values import KINDS, MadeUp
 from .slots import SECRETS, SLOT, MissingValue, Values, WrongSite, each_string, slots, token
 
 TOP_BLOCKS = 8
@@ -508,6 +509,8 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
     doubts = {}  # page -> what a second look at it said, where DONE was not believed
     no_value = {}  # page -> a field on it the goal has no value for
     kept = set()  # (page, label) of ticks left as this run put them
+    invent, made = None, MadeUp()  # whether the goal asks for made-up values (asked at the first field); the ones made
+    asked_human = set()  # (page, label) of tick boxes already asked about: a check that the visitor is a person?
     counter = None  # the number the last click on a + or - button moved: see _counted
     asked_met = set()  # page states where a BLOCKED was already asked whether the goal is reached
     sought = {}  # name -> how many pages it was looked up on, further down, before turning to the next page
@@ -1081,6 +1084,27 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                 action = same_control(approved, state["actions"])
                 if action is None:
                     continue  # decided again on the new page; this control is not asked about twice
+            # A check that the visitor is a person is for a person: Jet does not tick it, and does not send a form past an
+            # unticked one (2027-01-02, a sign-up: sent, refused, then ticked by Jet and refused again). The run ends
+            # with what was filled in left in place, so whoever takes over only has the check to do.
+            check = action if human_check(action) else None
+            if (not check and action.get("kind") == "click" and action.get("role") == "checkbox"
+                    and (spot := (_page_of(state["url"]), action["label"])) not in asked_human and len(asked_human) < 4):
+                asked_human.add(spot)
+                try:
+                    is_check, used, took = await is_human_check(action, state)
+                except Exception:  # noqa: BLE001  a bonus: without it the word list decides
+                    is_check, used, took = False, {}, 0
+                add_usage(decide_usage, used)
+                timing["decide_ms"] += took
+                check = action if is_check else None
+            if not check and _submits(action):
+                check = next((a for a in state["actions"] if a.get("checked") == "false" and human_check(a)), None)
+            if check:
+                status, reason = "blocked", "bot_check"
+                detail = Said("The page asks to confirm that a person is visiting (", Quote(check["label"], bare=True),
+                              "). That is left to a person: it was not ticked, and nothing was sent past it.")
+                break
             text = text_info = None
             if action["label"].startswith("Pages › ") and names:
                 # About to turn the page. The pager is offered from any screen, so the rest of this page may not have
@@ -1101,7 +1125,24 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                     if pending_text and pending_text[0] == key:
                         text, text_info = pending_text[1], pending_text[2]
                     else:
-                        text, text_info = await field_text(context)
+                        kind = None
+                        if (action["kind"] == "fill" and not action.get("date") and not SLOT.search(goal or "")  # {{slots}}: the values are given
+                                and not searchlike({**action, "action": action["label"]})):
+                            # "Random but unique credentials": made in code, once per run (values.py). A model asked for
+                            # them types John Doe, johndoe@example.com (2027-01-02).
+                            try:
+                                if invent is None:
+                                    invent, used, took = await asks_made_up(goal)
+                                    add_usage(decide_usage, used)
+                                    timing["value_ms"] += took
+                                if invent:
+                                    kind, used, took = await made_up_kind(context, KINDS)
+                            except Exception:  # noqa: BLE001  without an answer the goal's own words are used, as before
+                                invent, kind = bool(invent), None
+                        if kind:
+                            text, text_info = made.value(kind), {"model": "made up", "latency_ms": took, "usage": used, "billed": True}
+                        else:
+                            text, text_info = await field_text(context)
                         text_calls += 1
                         timing["value_ms"] += text_info["latency_ms"]
                         add_usage(decide_usage if text_info.get("billed") else text_usage,
@@ -1347,6 +1388,7 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
         "block_scores": [round(scores[i], 3) for i in sorted(keep)] if scores else [],  # empty: not ranked
         "items": items,
         **({"second_look": look_said} if look_said else {}),
+        **({"made_up": dict(made.values)} if made.values else {}),  # what was typed for "random" values: needed to sign in again
         **({"pending": pending} if pending else {}),
         **({"learned": learned} if learned else {}),
     }

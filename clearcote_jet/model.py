@@ -388,6 +388,44 @@ async def field_text_from_goal(context):
     }
 
 
+MADE_UP_MIN = 0.7
+HUMAN_CHECK_MIN = 0.8
+
+
+async def asks_made_up(goal):
+    """Whether `goal` asks for values to be made up ("random but unique credentials"): (bool, usage, milliseconds)."""
+    p, used, took = await yes_no({"goal": goal}, made_up=(
+        "Does `goal` ask you to make up values yourself for what is filled in (random, unique, made-up, fake, test, dummy "
+        "or \"any\" details, in any language), instead of giving each value? A search for something is not that."))
+    return p["made_up"] >= MADE_UP_MIN, used, took
+
+
+async def made_up_kind(context, kinds):
+    """For a goal that asks for made-up values: which of `kinds` ({kind: description}) the selected field takes, or None
+    where the goal gives this field's value itself or the field is none of them. -> (kind, usage, milliseconds)"""
+    started = time.perf_counter()
+    criteria = {"GIVEN": "The goal itself states the value for this field (an address, name or text written in the goal).",
+                "OTHER": "None of these: a search box, a date, a number, a phone number, a street, a message or anything else.",
+                **kinds}
+    result = await post_json(decide_url(), decide_key(), {
+        "model": decide_model(), "state": {k: context[k] for k in ("goal", "field", "recent_actions")},
+        "questions": {"value": {"type": "choice", "criteria": criteria, "instructions": {
+            "field": context["field"]["label"],
+            "rules": "The goal asks to make up some values. Choose what the selected field (`field` in state) is for."}}}})
+    answer = validate_choice(result["answers"].get("value", {}), criteria)
+    kind = answer["choice"] if answer["choice"] in kinds and answer["probabilities"][answer["choice"]] >= 0.5 else None
+    return kind, result.get("usage", {}), round((time.perf_counter() - started) * 1000)
+
+
+async def is_human_check(action, page):
+    """Whether the control about to be clicked is a check that the visitor is a person: (bool, usage, milliseconds).
+    Asked for a tick box whose name the word list does not know (any language)."""
+    p, used, took = await yes_no({"control": {k: action.get(k) for k in ("label", "role")}, "page": _shown(page, 2000)}, human=(
+        "Is `control` a check that the visitor is a person and not a robot (a CAPTCHA tick box such as \"I'm not a robot\" "
+        "or \"Verify you are human\")? Not a box to accept terms, subscribe or remember a choice."))
+    return p["human"] >= HUMAN_CHECK_MIN, used, took
+
+
 async def field_text(context):
     """Any OpenAI-compatible endpoint: TEXT_MODEL_BASE_URL + TEXT_MODEL_API_KEY + TEXT_MODEL.
 
