@@ -28,3 +28,12 @@ def test_a_page_is_asked_about_both_ways_round(monkeypatch, met, reached, not_re
 def test_the_pace_is_only_set_where_none_was_asked_for():
     assert browser.pace(False) is False and browser.pace({"preset": "careful"}) == {"preset": "careful"}
     assert browser.pace(True) in (True, {"preset": "quick"}, {"preset": "quick", "attention": False})
+
+
+def test_what_is_ticked_or_filled_in_is_shown():
+    tick = {"id": "a", "kind": "click", "node": 1, "role": "checkbox", "label": "Done", "item": "Water plants", "checked": True}
+    name = {"id": "b", "kind": "fill", "node": 2, "role": "textbox", "label": "Name", "value": "Ann"}
+    link = {"id": "c", "kind": "click", "node": 3, "role": "link", "label": "Home"}
+    lines = model.in_state({"actions": [tick, name, link]})
+    assert len(lines) == 2 and "checked=True" in lines[0] and 'value="Ann"' in lines[1]
+    assert model.in_state({}) == []

@@ -1200,7 +1200,14 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
             add_usage(decide_usage, used)
             timing["decide_ms"] += took
         elapsed = ms()
-        chunks = split_chunks(await session.settled_markdown(page))
+
+        async def look_again():
+            try:
+                return await second_look(goal, history, state) if status == "done" and history else None
+            except Exception:  # noqa: BLE001  a bonus: without an answer the result says nothing about it
+                return None
+        markdown, last_look = await asyncio.gather(session.settled_markdown(page), look_again())  # no time of its own
+        chunks = split_chunks(markdown)
         # The answer is where the run ended: rank the blocks around the final screen. A run that did not finish has
         # no answer to rank, so it returns what was on screen without a ranking request.
         start = screen_anchor(chunks, state["text"])
@@ -1220,12 +1227,7 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
             if evidence:
                 status, reason, detail = "done", None, Said("the page shows what the goal asks for: ", Quote(evidence))
         if status == "done":
-            async def sure():
-                try:
-                    return await second_look(goal, history, state) if history else None
-                except Exception:  # noqa: BLE001  a bonus: without an answer the result says nothing about it
-                    return None
-            (scores, rank_usage), last_look = await asyncio.gather(rank_blocks(goal, window), sure())
+            scores, rank_usage = await rank_blocks(goal, window)
             add_usage(decide_usage, rank_usage)
             if last_look:
                 add_usage(decide_usage, last_look[2])
