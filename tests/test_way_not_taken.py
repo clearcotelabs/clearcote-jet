@@ -133,13 +133,17 @@ def test_a_done_that_a_second_look_doubts_is_not_taken_at_once(monkeypatch):
     async def met(goal, history, page, least=0.8):
         return page["url"].endswith("/top"), {}, 0
 
+    async def second(goal, history, page):
+        right = page["url"].endswith("/top")
+        return right, {"doubt": not right}, {}, 0
+
     async def nothing(*a, **k):
         return None, None
 
     async def rank(goal, blocks):
         return [], {}
 
-    for name, fake in (("choose", choose), ("goal_met", met), ("answered", nothing), ("rank_blocks", rank)):
+    for name, fake in (("choose", choose), ("goal_met", met), ("second_look", second), ("answered", nothing), ("rank_blocks", rank)):
         monkeypatch.setattr(agent, name, fake)
     result = asyncio.run(agent.run(Site(), "Open yesterday's list", page=Tab()))
     assert result["status"] == "done" and result["url"] == "https://x.test/top"

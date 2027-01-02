@@ -1,5 +1,6 @@
 """The loop: observe → the decision model picks a step → (a value for TYPE_TEXT) → humanized act → repeat."""
 
+import asyncio
 import inspect
 import re
 import time
@@ -13,7 +14,7 @@ from .describe import (Quote, Said, as_number, best_list, end_lines, irreversibl
                        only_looks, pending_step, plain, same_control, searchlike, starts_over, target_info, turns_page, typed_in_vain, unclear,
                        uncalculated, unlisted, unsaved, unsearched, why_asked, without_unit)
 from .model import (MAX_RANKED_BLOCKS, MET_MIN, RISKY_MIN, UNFINISHED_MIN, NeedsInput, add_usage, answered, choose, estimate_usd, field_context, field_text, goal_met,
-                    page_view, quote_for, rank_blocks, resolve, resolve_redirects, risky, screen_anchor, split_chunks, unfinished, weigh,
+                    page_view, quote_for, rank_blocks, second_look, resolve, resolve_redirects, risky, screen_anchor, split_chunks, unfinished, weigh,
                     why_stopped)
 from .questions import MAX_SCROLL_STREAK, MAX_STEPS, MENU_SCROLL_STREAK, UNSENT
 from .rank import opened, ranking, ranks_by, same_item, value
@@ -493,6 +494,7 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
     names = named if hasattr(session, "has_text") else []
     dead_scroll = None  # (page state, id) of a scroll that moved nothing
     typed_on = set()  # pages where a click in a search box was turned into typing
+    look_said = {}  # what the second look at the page a done run ended on said
     doubts = {}  # page -> what a second look at it said, where DONE was not believed
     no_value = {}  # page -> a field on it the goal has no value for
     kept = set()  # (page, label) of ticks left as this run put them
@@ -881,7 +883,7 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                 # ended on a wrong page). One more question; only where the run just looked around, so that going on
                 # cannot do anything twice.
                 try:
-                    met, used, took = await goal_met(goal, history, state, least=0.5)
+                    met, _, used, took = await second_look(goal, history, state)
                 except Exception:  # noqa: BLE001  a bonus: without an answer DONE stands
                     met, used, took = True, {}, 0
                 add_usage(decide_usage, used)
@@ -1218,8 +1220,18 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
             if evidence:
                 status, reason, detail = "done", None, Said("the page shows what the goal asks for: ", Quote(evidence))
         if status == "done":
-            scores, rank_usage = await rank_blocks(goal, window)
+            async def sure():
+                try:
+                    return await second_look(goal, history, state) if history else None
+                except Exception:  # noqa: BLE001  a bonus: without an answer the result says nothing about it
+                    return None
+            (scores, rank_usage), last_look = await asyncio.gather(rank_blocks(goal, window), sure())
             add_usage(decide_usage, rank_usage)
+            if last_look:
+                add_usage(decide_usage, last_look[2])
+                look_said = last_look[1]
+                if look_said["doubt"] and reason is None:
+                    reason, detail = "unsure", "probably done: a second look was not sure of it, so check the page"
             try:
                 best = sorted(range(len(scores)), key=lambda i: -scores[i])[:3]
                 quote, used, took = await quote_for(goal, [window[i] for i in best if scores[i] >= 0.5] or [window[i] for i in best[:1]])
@@ -1272,6 +1284,7 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
         ),
         "block_scores": [round(scores[i], 3) for i in sorted(keep)] if scores else [],  # empty: not ranked
         "items": items,
+        **({"second_look": look_said} if look_said else {}),
         **({"pending": pending} if pending else {}),
         **({"learned": learned} if learned else {}),
     }

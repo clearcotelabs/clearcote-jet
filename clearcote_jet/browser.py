@@ -250,6 +250,20 @@ def aim_point(box):
     return min(max(px, x + 2), x + w - 2), min(max(py, y + 2), y + h - 2)
 
 
+def pace(humanize):
+    """The SDK's humanize= setting for humanize=True: its quick hand, without the pause to read after each page load (1 to
+    4 s). Moves stay curved and keys stay uneven; a click takes 0.9 s in place of 2. Options given as a dict, and False,
+    are passed on as they are. An older SDK without these options gets plain True."""
+    if humanize is not True:
+        return humanize
+    try:
+        from clearcote._hzoptions import HumanizeOptions
+        known = set(HumanizeOptions.__dataclass_fields__)
+    except (ImportError, AttributeError):
+        return True
+    return {k: v for k, v in (("preset", "quick"), ("attention", False)) if k in known} or True
+
+
 class Session:
     """launch mode: we own the browser. connect mode: attach to a running one and leave it running."""
 
@@ -290,7 +304,7 @@ class Session:
         if proxy:
             kwargs["proxy"] = proxy
         context = await launch_persistent_context(
-            str(profile), headless=headless, humanize=humanize, args=args, **kwargs
+            str(profile), headless=headless, humanize=pace(humanize), args=args, **kwargs
         )
         return cls(context, humanize=humanize, direct=not proxy)
 
@@ -302,7 +316,7 @@ class Session:
             context = browser.contexts[0] if browser.contexts else await browser.new_context()
             if humanize:
                 from clearcote.async_api import install_humanize_on_context  # the SDK's own launch path uses it
-                await install_humanize_on_context(context, True, browser=browser)
+                await install_humanize_on_context(context, pace(humanize), browser=browser)
         except BaseException:
             await pw.stop()  # no browser there: the driver it started does not outlive the attempt
             raise
