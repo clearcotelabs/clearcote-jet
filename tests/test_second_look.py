@@ -39,11 +39,15 @@ def test_what_is_ticked_or_filled_in_is_shown():
     assert model.in_state({}) == []
 
 
-@pytest.mark.parametrize("p, short, double", [(0.9, 0.1, True), (0.3, 0.1, False), (0.9, 0.9, False)])  # the last: three mugs, one so far
-def test_pressing_the_same_button_again_is_asked_about(monkeypatch, p, short, double):
+@pytest.mark.parametrize("p, short, worked, double", [
+    (0.9, 0.1, 0.9, True), (0.3, 0.1, 0.9, False),
+    (0.9, 0.9, 0.9, False),  # three mugs, one so far
+    (0.9, 0.1, 0.1, False),  # "Please choose a size"
+])
+def test_pressing_the_same_button_again_is_asked_about(monkeypatch, p, short, worked, double):
     async def yes_no(state, **questions):
-        assert state["button"] == "Add to cart" and set(questions) == {"twice", "short"}
-        return {"twice": p, "short": short}, {}, 0
+        assert state["button"] == "Add to cart" and set(questions) == {"twice", "short", "worked"}
+        return {"twice": p, "short": short, "worked": worked}, {}, 0
 
     monkeypatch.setattr(model, "yes_no", yes_no)
     page = {"url": "u", "title": "t", "text": "Added to your cart"}

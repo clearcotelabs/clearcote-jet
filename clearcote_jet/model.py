@@ -786,8 +786,11 @@ async def twice(goal, history, page, label):
               "ask for? No when `page` shows a next step, more items to load, or an error after the press.",
         short="Does `goal` ask for a number (two, 3, a pair) of the very thing `button` adds or does, and is that number higher "
               "than what `steps` and `page` show so far? No when the number in `goal` counts something else, such as the "
-              "items to look at or compare first.")
-    return p["twice"] >= TWICE_MIN and p["short"] < 0.5, used, took
+              "items to look at or compare first.",
+        worked="Does `page` confirm that the last press of `button` worked: a message that says so, a count that went up, or the "
+               "result itself? No when `page` asks for something first (Please choose a size), shows an error, a count that is "
+               "still 0, or nothing about it.")
+    return p["twice"] >= TWICE_MIN and p["short"] < 0.5 and p["worked"] >= TWICE_MIN, used, took
 
 
 async def second_look(goal, history, page):

@@ -797,7 +797,8 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                         continue
                     status, detail = "done", "every part of the goal has a step that did it"
                     break
-            if again:
+            if again and history[-1].get("row") == (action["item"][:70] if action.get("item") and action["item"] != action["label"] else None):
+                # The same button of the same row: "Delete" of the next message is another one.
                 # "The most expensive one" can't be confirmed on one product's page, and the button was pressed twice, as the
                 # question above is asked once per page (2027-01-02, 5 of 7 runs). The answer is kept for this
                 # press. Without the button on offer the model goes on, or says DONE.
@@ -1153,6 +1154,8 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                           and a.get("role") == "link" and only_looks(a) and not a.get("frame")
                           and not turns_page(a)]
             new_state = await look(after=action)
+            if getattr(session, "missed", False) is True:
+                history[-1]["result"] = "not pressed: something appeared over it at that moment, so it still has to be done"
             if action.get("drag") and hasattr(session, "dropped") and await session.dropped(page, action):
                 what, where = action["label"].removeprefix("Drag › ").rsplit(" → ", 1)
                 history[-1]["result"] = f"{what} is now in {where}"  # the page's text does not show columns

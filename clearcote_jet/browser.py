@@ -250,6 +250,15 @@ def aim_point(box):
     return min(max(px, x + 2), x + w - 2), min(max(py, y + 2), y + h - 2)
 
 
+# A pop-up that appears while the button is held down gets the release, and the control gets no click (2027-01-02, a
+# newsletter window 2 s after the page: the size was never chosen). Seen from Jet's own world, not the page's.
+PRESS_WATCH_JS = """(() => { const c = window.__ca, e = c?.nodes.get(%d); if (!e) return;
+  let got = false; const on = (v) => { if (v.composedPath().includes(e)) got = true; };
+  window.addEventListener('click', on, true);
+  c.missed = (n, x, y) => { window.removeEventListener('click', on, true); delete c.missed;
+    return !got && e.isConnected && !c.hit(n, x, y); }; })()"""
+
+
 def pace(humanize):
     """The SDK's humanize= setting for humanize=True: its quick hand, without the pause to read after each page load (1 to
     4 s). Moves stay curved and keys stay uneven; a click takes 0.9 s in place of 2. Options given as a dict, and False,
@@ -683,6 +692,7 @@ class Session:
     async def act(self, page, state, action, text=None, only_on=None):
         """only_on: type `text` only while the page and the field's frame are on one of these origins."""
         self.check_open(page)
+        self.missed = False  # did something appear over the control during the press, so that it got no click?
         if not await self.fresh(page, state, action):
             raise StalePage("Page changed since this decision. Observe again.")
         if action.get("dialog"):
@@ -958,10 +968,16 @@ class Session:
         if not await self._hits(page, node, x, y, frame):
             raise StalePage("Target moved or became covered during the approach.")
         button = "right" if gesture == "rightclick" else "left"
+        watch = kind == "click" and not gesture and frame is None
+        if watch:
+            await self._eval(page, PRESS_WATCH_JS % node)
         for n in range(1, 3 if gesture == "dblclick" else 2):
             await page.mouse.down(button=button, click_count=n)
             await asyncio.sleep(random.uniform(0.06, 0.14))  # a finger holds the button for a moment
             await page.mouse.up(button=button, click_count=n)
+        if watch:
+            with contextlib.suppress(PlaywrightError):  # the click may have left the page
+                self.missed = bool(await self._eval(page, f"window.__ca?.missed?.({node}, {x}, {y})"))
 
     async def _press_in_menu(self, page, trigger, node, menu_link=False, attempts=3):
         """Click a link inside a closed menu the way a person does: point at the menu (most navigation menus open on
