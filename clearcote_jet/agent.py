@@ -1,5 +1,6 @@
 """The loop: observe → the decision model picks a step → (a value for TYPE_TEXT) → humanized act → repeat."""
 
+import asyncio
 import inspect
 import re
 import time
@@ -13,7 +14,7 @@ from .describe import (Quote, Said, as_number, best_list, end_lines, irreversibl
                        only_looks, pending_step, plain, same_control, searchlike, starts_over, target_info, turns_page, typed_in_vain, unclear,
                        uncalculated, unlisted, unsaved, unsearched, why_asked, without_unit)
 from .model import (MAX_RANKED_BLOCKS, MET_MIN, RISKY_MIN, UNFINISHED_MIN, NeedsInput, add_usage, answered, choose, estimate_usd, field_context, field_text, goal_met,
-                    page_view, quote_for, rank_blocks, resolve, resolve_redirects, risky, screen_anchor, split_chunks, unfinished, weigh,
+                    page_view, quote_for, rank_blocks, second_look, resolve, resolve_redirects, risky, screen_anchor, split_chunks, twice, unfinished, weigh,
                     why_stopped)
 from .questions import MAX_SCROLL_STREAK, MAX_STEPS, MENU_SCROLL_STREAK, UNSENT
 from .rank import opened, ranking, ranks_by, same_item, value
@@ -217,6 +218,11 @@ def goal_times(goal):
 STEPPER = re.compile(r"\b(more|less|fewer|plus|minus|add|increase|decrease|increment|decrement|raise|lower|up|down|meer|minder|"
                      r"mehr|weniger|más|menos|augmenter|diminuer)\b|^\W*[+\-−–]\W*$", re.I)
 _WORDS = re.compile(r"\S+")
+
+
+def stepper(label):
+    """A button to press more than once: "+", "Add guest", "More". Not "Add to cart" (pressed twice, 2027-01-02)."""
+    return bool(STEPPER.search(label)) and len(label.split()) < 3
 
 
 def _counted(before, after, action):
@@ -468,6 +474,7 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
     items, learned, pending, approved = [], None, None, None
     capture = session.capture_json(page) if learn else None
     reason = quote = None  # why it stopped (model.STOPPED and others), for the caller; the line of the page that answers
+    pressed_twice = {}  # (steps done, button): would pressing it once more do the same thing twice?
     before_entry, doubted_at = None, -1  # the page's text before the last values were entered; steps done at the last doubt
     finish_checked, risks = set(), {}  # pages where DONE was checked for a press left out; (page, label, row) -> may be final
     # Pages where the links inside closed menus (and the controls scrolled away inside a scroll box of their own) are
@@ -493,6 +500,7 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
     names = named if hasattr(session, "has_text") else []
     dead_scroll = None  # (page state, id) of a scroll that moved nothing
     typed_on = set()  # pages where a click in a search box was turned into typing
+    look_said = {}  # what the second look at the page a done run ended on said
     doubts = {}  # page -> what a second look at it said, where DONE was not believed
     no_value = {}  # page -> a field on it the goal has no value for
     kept = set()  # (page, label) of ticks left as this run put them
@@ -772,7 +780,7 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
             again = (operation == "CLICK" and history and history[-1]["kind"] == "click" and history[-1]["page_changed"]
                      and history[-1]["action"] == action["label"] and history[-1]["url"] == state["url"]
                      and history[-1].get("role") == "button" and not only_looks(action)
-                     and not STEPPER.search(action["label"]) and not _short_of_count(goal, history, state))
+                     and not stepper(action["label"]) and not _short_of_count(goal, history, state))
             if ((operation == "BLOCKED" or again or operation == "TYPE_TEXT" and starts_over(action, state, history)) and state["marker"] not in asked_met
                     and any(h["kind"] in ("click", "fill", "select", "key") for h in history)):
                 # Nothing left to do is not the same as stuck: ask before waiting, looking further or guessing. And
@@ -789,6 +797,22 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                         continue
                     status, detail = "done", "every part of the goal has a step that did it"
                     break
+            if again and history[-1].get("row") == (action["item"][:70] if action.get("item") and action["item"] != action["label"] else None):
+                # The same button of the same row: "Delete" of the next message is another one.
+                # "The most expensive one" can't be confirmed on one product's page, and the button was pressed twice, as the
+                # question above is asked once per page (2027-01-02, 5 of 7 runs). The answer is kept for this
+                # press. Without the button on offer the model goes on, or says DONE.
+                press = (len(history), action["label"])
+                if press not in pressed_twice:
+                    try:
+                        pressed_twice[press], used, took = await twice(goal, history, state, action["label"])
+                    except Exception:  # noqa: BLE001  a bonus, as above
+                        pressed_twice[press], used, took = False, {}, 0
+                    add_usage(decide_usage, used)
+                    timing["decide_ms"] += took
+                if pressed_twice[press]:
+                    state, verdict = {**state, "actions": [a for a in state["actions"] if a is not action]}, None
+                    continue
             if operation == "BLOCKED" and submitted and submitted[0] == _page_of(state["url"]):
                 # A form was just sent from this page and the server has not answered yet (a sign-in redirects only
                 # then): give it until SUBMIT_WAIT_SECONDS after the click before looking for other ways or giving up.
@@ -881,7 +905,7 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                 # ended on a wrong page). One more question; only where the run just looked around, so that going on
                 # cannot do anything twice.
                 try:
-                    met, used, took = await goal_met(goal, history, state, least=0.5)
+                    met, _, used, took = await second_look(goal, history, state)
                 except Exception:  # noqa: BLE001  a bonus: without an answer DONE stands
                     met, used, took = True, {}, 0
                 add_usage(decide_usage, used)
@@ -1130,6 +1154,8 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                           and a.get("role") == "link" and only_looks(a) and not a.get("frame")
                           and not turns_page(a)]
             new_state = await look(after=action)
+            if getattr(session, "missed", False) is True:
+                history[-1]["result"] = "not pressed: something appeared over it at that moment, so it still has to be done"
             if action.get("drag") and hasattr(session, "dropped") and await session.dropped(page, action):
                 what, where = action["label"].removeprefix("Drag › ").rsplit(" → ", 1)
                 history[-1]["result"] = f"{what} is now in {where}"  # the page's text does not show columns
@@ -1198,7 +1224,14 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
             add_usage(decide_usage, used)
             timing["decide_ms"] += took
         elapsed = ms()
-        chunks = split_chunks(await session.settled_markdown(page))
+
+        async def look_again():
+            try:
+                return await second_look(goal, history, state) if status == "done" and history else None
+            except Exception:  # noqa: BLE001  a bonus: without an answer the result says nothing about it
+                return None
+        markdown, last_look = await asyncio.gather(session.settled_markdown(page), look_again())  # no time of its own
+        chunks = split_chunks(markdown)
         # The answer is where the run ended: rank the blocks around the final screen. A run that did not finish has
         # no answer to rank, so it returns what was on screen without a ranking request.
         start = screen_anchor(chunks, state["text"])
@@ -1220,6 +1253,11 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
         if status == "done":
             scores, rank_usage = await rank_blocks(goal, window)
             add_usage(decide_usage, rank_usage)
+            if last_look:
+                add_usage(decide_usage, last_look[2])
+                look_said = last_look[1]
+                if look_said["doubt"] and reason is None:
+                    reason, detail = "unsure", "probably done: a second look was not sure of it, so check the page"
             try:
                 best = sorted(range(len(scores)), key=lambda i: -scores[i])[:3]
                 quote, used, took = await quote_for(goal, [window[i] for i in best if scores[i] >= 0.5] or [window[i] for i in best[:1]])
@@ -1272,6 +1310,7 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
         ),
         "block_scores": [round(scores[i], 3) for i in sorted(keep)] if scores else [],  # empty: not ranked
         "items": items,
+        **({"second_look": look_said} if look_said else {}),
         **({"pending": pending} if pending else {}),
         **({"learned": learned} if learned else {}),
     }

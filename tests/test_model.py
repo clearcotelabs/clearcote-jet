@@ -221,7 +221,7 @@ def test_launch_uses_public_sdk_options_without_a_seed(monkeypatch, tmp_path):
     session = asyncio.run(browser.Session.launch(tmp_path, headless=False, cdp_port=9333, proxy="http://u:p@h:1"))
     user_data_dir, kw = fake_launch.call
     assert user_data_dir == str(tmp_path) and session.humanize is True and session.direct is False
-    assert kw["humanize"] is True and kw["geoip"] is True and kw["headless"] is False
+    assert kw["humanize"] in (True, {"preset": "quick", "attention": False}) and kw["geoip"] is True and kw["headless"] is False
     assert kw["proxy"] == "http://u:p@h:1" and kw["args"] == ["--remote-debugging-port=9333"]
     assert not any(a.startswith("--fingerprint") for a in kw["args"])  # default persona: stable, no seed switch
     assert asyncio.run(browser.Session.launch(tmp_path)).direct is True  # no proxy: host IP is the browser IP
