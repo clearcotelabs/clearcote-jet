@@ -13,10 +13,10 @@ from .browser import BrowserClosed, StalePage
 from .describe import (Quote, Said, as_number, best_list, end_lines, irreversible, lookalike, named_alike, needs_asking, next_of,
                        only_looks, pending_step, plain, same_control, searchlike, starts_over, target_info, turns_page, typed_in_vain, unclear,
                        uncalculated, unlisted, unsaved, unsearched, why_asked, without_unit)
-from .model import (MAX_RANKED_BLOCKS, MET_MIN, NEIGHBOUR_MIN, RISKY_MIN, UNFINISHED_MIN, NeedsInput, add_usage, answered, choose, estimate_usd, field_context, field_text, finished, goal_met,
+from .model import (KIND_MIN, MAX_RANKED_BLOCKS, MET_MIN, NEIGHBOUR_MIN, RISKY_MIN, UNFINISHED_MIN, NeedsInput, add_usage, answered, choose, estimate_usd, field_context, field_text, finished, goal_met,
                     page_view, quote_for, rank_blocks, second_look, resolve, resolve_redirects, risky, screen_anchor, split_chunks, twice, unfinished, weigh,
                     why_stopped)
-from .questions import MAX_SCROLL_STREAK, MAX_STEPS, MENU_SCROLL_STREAK, NEXT_DOOR, UNSENT
+from .questions import MAX_SCROLL_STREAK, MAX_STEPS, MENU_SCROLL_STREAK, NEXT_DOOR, OTHER_KIND, UNSENT
 from .rank import opened, ranking, ranks_by, same_item, value
 from .shortcut import find_shortcut
 from .slots import SECRETS, SLOT, MissingValue, Values, WrongSite, each_string, slots, token
@@ -41,6 +41,8 @@ UNSURE_CLICK = 0.5
 # when the run gets stuck (2026-12-31, gutenberg.org: "Popular" 0.28-0.37 against "find more" 0.38-0.47, and only the
 # first one leads to yesterday's list: 6 of 21 runs got there).
 FORK_MIN = 0.15
+DETOUR_MIN = 0.08  # a link passed over, good enough to try once from a page that was doubted and called done again
+MAX_DETOUR = 12  # steps such a try may take
 MAX_RETURNS = 2  # per run
 MAX_DOUBTS = 2  # times per run a DONE is looked at again
 MAX_WEIGHS = 3  # times per run the page a run wants to end on is weighed against the links it passed over
@@ -55,12 +57,13 @@ def _hidden(action):
         action.get(k) for k in ("jump", "card", "to_end", "drag", "gesture", "below"))
 
 
-def way_not_taken(forks, history):
+def way_not_taken(forks, history, least=FORK_MIN):
     """The best click passed over on an earlier page, to go back for, or None. `forks`: [{url, label, role, p, step}],
     `step` the number of steps done before that choice. Only where every step since then only looked around: going back
     after a form was filled in or something was changed could lose it, or do it twice."""
     tried = {(_page_of(h.get("url")), h.get("action")) for h in history}
-    open_ = [f for f in forks if (_page_of(f["url"]), f["label"]) not in tried and all(
+    open_ = [f for f in forks if f["p"] >= least
+             and (_page_of(f["url"]), f["label"]) not in tried and all(
         h["kind"] in ("scroll", "find", "wait", "back") or h.get("looked")
         for h in history[f["step"]:])]
     return max(open_, key=lambda f: f["p"], default=None)
@@ -515,6 +518,7 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
     singular = set()  # (page, word) typed again without its plural s
     scrolled_on = set()  # page states where scrolling stayed on offer, though a question was open
     unreachable = set()  # (page, label) of controls that could not be pressed, time after time
+    detour = None  # steps done when a doubted page was left to try another link
     forks, went_back, forced = [], 0, None  # links passed over; times gone back for one; the one to take now
     redrawn = {}  # (page, label) -> times a click came too late because the page had replaced the control
     ranked = None  # (page, line, first names) of the last list that could be sorted; kept on the pages opened from it
@@ -661,10 +665,10 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
         state = await look()
         return True
 
-    async def go_back():
+    async def go_back(**which):
         """Stuck: back to the page where another link looked likely too, to take that one next. False if there is none."""
         nonlocal state, verdict, learn, went_back, forced
-        fork = way_not_taken(forks, history) if went_back < MAX_RETURNS and not settled and hasattr(session, "goto") else None
+        fork = way_not_taken(forks, history, **which) if went_back < MAX_RETURNS and not settled and hasattr(session, "goto") else None
         if not fork:
             return False
         went_back += 1
@@ -694,6 +698,9 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
         while True:
             if decisions >= max_steps * 2 or len(history) >= max_steps:
                 status, detail = "budget", f"{len(history)} actions / {decisions} decisions"
+                break
+            if detour is not None and len(history) - detour > MAX_DETOUR:
+                status, detail = "blocked", "The other link led nowhere better."
                 break
             way = forced and next((a for a in state["actions"] if a.get("kind") == "click" and a["label"] == forced["label"]
                                    and a.get("role") == forced["role"]), None)
@@ -915,7 +922,7 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                 if wait and await wait(page, state, BLOCKED_WAIT_SECONDS):
                     state, verdict = await look(), None
                     continue
-            if (operation == "DONE" and len(doubts) < MAX_DOUBTS and _page_of(state["url"]) not in doubts
+            if (operation == "DONE" and len(doubts) < MAX_DOUBTS + (detour is not None) and _page_of(state["url"]) not in doubts
                     and all(h["kind"] in ("scroll", "find", "wait", "back") or h.get("looked") for h in history)):
                 # A page that is nearly the one asked for reads as done (2027-01-01, sites it had not seen: 8 of 120 runs
                 # ended on a wrong page). One more question; only where the run just looked around, so that going on
@@ -927,7 +934,8 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                 add_usage(decide_usage, used)
                 timing["decide_ms"] += took
                 if not met:
-                    doubts[_page_of(state["url"])] = NEXT_DOOR if said.get("neighbour", 0) >= NEIGHBOUR_MIN else (
+                    doubts[_page_of(state["url"])] = OTHER_KIND if said.get("kind", 0) >= KIND_MIN else NEXT_DOOR if said.get(
+                        "neighbour", 0) >= NEIGHBOUR_MIN else (
                         "This page was checked and is probably not what the goal asks for: compare its title and address "
                         "with the goal, and look for the exact page or item. DONE only if it is right after all.")
                     state, verdict = {**state, "doubt": doubts[_page_of(state["url"])]}, None
@@ -964,6 +972,16 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                     continue
                 if operation == "DONE" and await nearer():
                     continue
+                if operation == "DONE" and doubts.get(_page_of(state["url"]), UNSENT) != UNSENT:
+                    # Doubted, and called done again. 2027-01-02, sites not seen before: 6 of 11 wrong endings were doubted
+                    # like this, and a better link had often been on screen. One try; no better, and the run ends here.
+                    first = {"url": state["url"], "label": state.get("title") or state["url"], "on": state["url"]}
+                    if detour is None and await go_back(least=DETOUR_MIN):
+                        settled, detour = first, len(history)
+                        continue
+                    if detour is not None and _page_of(state["url"]) != _page_of(settled["url"]):
+                        status, detail = "blocked", "The other page was doubted too."
+                        break
                 if operation == "BLOCKED" and await go_back():
                     continue
                 status = operation.lower()
@@ -1166,7 +1184,7 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                 # Not another page of the same list: that is no other way, and it used up both returns (2027-01-01,
                 # Gutenberg: twice back for "Next", never for "Popular" on the front page).
                 forks += [{"url": state["url"], "label": a["label"], "role": a.get("role"), "p": p, "step": len(history) - 1}
-                          for a, p in decision.get("clicks") or [] if p >= FORK_MIN and a["label"] != action["label"]
+                          for a, p in decision.get("clicks") or [] if p >= DETOUR_MIN and a["label"] != action["label"]
                           and a.get("role") == "link" and only_looks(a) and not a.get("frame")
                           and not turns_page(a)]
             new_state = await look(after=action)
@@ -1228,10 +1246,12 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                     continue
                 status, detail = "blocked", f"Scrolled {MAX_SCROLL_STREAK} times in a row without finding the goal."
                 break
-        if settled and status in ("blocked", "budget") and just_looked(history):
+        if settled and status in ("blocked", "budget") and (detour is not None or just_looked(history)):
             # The other page was no better: end on the one the run had already found.
             if _page_of(state["url"]) == _page_of(settled["url"]) or await open_instead(settled):
                 status, detail = "done", "the page found first is the closest to what the goal asks for"
+                if doubts.get(_page_of(settled["url"]), UNSENT) != UNSENT:
+                    reason, detail = "unsure", "probably done: a second look was not sure of it, so check the page"
         if status in ("blocked", "budget") and reason is None:
             try:
                 reason, used, took = await why_stopped(goal, history, state)

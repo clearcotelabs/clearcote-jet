@@ -89,6 +89,9 @@ PLACEHOLDERS = ("A word in double braces in the goal, such as {{password}}, stan
 NEXT_DOOR = ("This page was checked and is probably only next door to what the goal asks for: a list, search results, a reference "
              "or a page about something wider. Open the page itself: a result or link named after what the goal asks for, or "
              "this site's menu, documentation or search. DONE only if it is right after all.")
+OTHER_KIND = ("This page was checked and is probably of another kind than the goal asks for: a news item, event, video, campaign or "
+              "offer about the right subject. Look for this site's own page about the subject: in its menu or topics, a link on "
+              "this page, or another search result. DONE only if it is right after all.")
 UNSENT = ("Something typed or chosen here has probably not been taken in yet: if a Submit, Search, Calculate, Apply or Save button "
           "was not pressed after it, CLICK that one. Never press again what was already pressed after it. DONE if nothing is left.")
 

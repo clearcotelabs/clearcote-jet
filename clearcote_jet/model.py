@@ -769,8 +769,12 @@ REACHED = {"reached": "Does the page show that every part of `goal` is achieved?
            "neighbour": "Is the page open now only a neighbour of what `goal` asks for: search results or a list where `goal` "
                         "names one page, a listing of packages or products where it asks for an explanation, a technical "
                         "reference of fields where it asks for an explanation, or a page about a wider or other subject that "
-                        "only has a section or mention of it?"}
-NEIGHBOUR_MIN = 0.55
+                        "only has a section or mention of it?",
+           # The right subject on the wrong kind of page (a news story, a tour, a video). 2027-01-02, 243 saved endings asked three
+           # times: 12 of 15 such wrong ones seen, 3 of 690 right ones doubted. Apart from the one above: as one question, 9 of 15.
+           "kind": "Is the page open now of another kind than `goal` asks for, although the subject is right: a news item, a blog "
+                   "post, an event, a video, a campaign or an offer, where `goal` asks for the page about the subject itself?"}
+NEIGHBOUR_MIN, KIND_MIN = 0.55, 0.7
 DOUBT_MIN, DOUBT_MAX = 0.7, 0.4  # doubted when "not reached" is at least, and "reached" below
 
 
@@ -832,7 +836,8 @@ async def second_look(goal, history, page):
     answers = result["answers"]
     met = validate_choice(answers.get("met", {}), MET)["probabilities"]["MET"]
     said = {"met": round(met, 2), **{k: round(answers[k]["noul"], 2) for k in REACHED}}
-    doubt = said["not_reached"] >= DOUBT_MIN and said["reached"] < DOUBT_MAX or said["neighbour"] >= NEIGHBOUR_MIN
+    doubt = said["not_reached"] >= DOUBT_MIN and said["reached"] < DOUBT_MAX
+    doubt = doubt or said["neighbour"] >= NEIGHBOUR_MIN or said["kind"] >= KIND_MIN
     return met >= 0.5 and not doubt, {**said, "doubt": doubt}, result.get("usage", {}), round((time.perf_counter() - started) * 1000)
 
 
