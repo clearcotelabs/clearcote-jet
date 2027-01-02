@@ -7,7 +7,9 @@ server stops: its stdin closed, Ctrl+C, Ctrl+Break (Windows), SIGTERM or SIGHUP,
 of the server; and on Windows a Ctrl+Break also ends Playwright's driver at once, which leaves its artifacts folder in
 the temp directory.
 
-Env: TYPESAFE_API_KEY, TEXT_MODEL_* (see model.field_text), plus
+Env: TYPESAFE_API_KEY (or OPENROUTER_API_KEY), TEXT_MODEL_* (see model.field_text), plus
+  CLEARCOTE_JET_SECRET_<NAME>=...           a secret browse can type as {{NAME}}; the assistant and the model only see the name
+  CLEARCOTE_JET_SECRET_<NAME>_ORIGIN=https://shop.example   the website(s, comma separated) it is typed on; required
   CLEARCOTE_JET_CDP=http://127.0.0.1:9222  attach to a running browser instead of launching one
   CLEARCOTE_JET_HEADLESS=1                  launch headless (default: headed)
   CLEARCOTE_JET_PROXY=http://u:p@host:port   launch through this proxy (ignored in CDP mode)
@@ -44,6 +46,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import anyio
 from mcp.server.mcpserver import Context, Image, MCPServer
@@ -60,6 +63,7 @@ from .untrusted import defuse, fence, fence_inline
 from .model import NeedsInput, NoModelKey, action_space, page_view
 from .questions import ELEMENT_FORMAT
 from .skills import SkillStore, run_with_skill
+from .slots import SECRETS, canonical, hide, token
 
 log = logging.getLogger("clearcote-jet")  # stdio transport: stdout is the protocol, logs go to stderr
 CLOSE_SECONDS = 20  # the longest a stopping server waits for its browser to close
@@ -111,6 +115,58 @@ READS_SKILLS = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
 REMOVES_LOCAL = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=False)
 
 
+SECRET_VAR = "CLEARCOTE_JET_SECRET_"
+SECRET_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
+SECRET_MIN = 4  # a shorter value would be hidden all over a page, and says where it is by that
+
+
+def _secret_names():
+    """The secrets set for this server: {name: value}. On Windows the environment has its names in capitals."""
+    return {k[len(SECRET_VAR):]: v for k, v in os.environ.items()
+            if k.startswith(SECRET_VAR) and not k.endswith("_ORIGIN") and v and SECRET_NAME.fullmatch(k[len(SECRET_VAR):])}
+
+
+def _secret_pairs():
+    """Every secret of the server as (value, token), the longest first: taken out of each reply and each model request."""
+    return tuple(sorted(((v, token(n)) for n, v in _secret_names().items() if len(v) >= SECRET_MIN), key=lambda p: -len(p[0])))
+
+
+def _origin(text):
+    """An address as the origin it stands for. Only https, or http on this machine: a login is not sent in the clear."""
+    u = urlsplit(text.strip())
+    try:
+        port = u.port
+    except ValueError:
+        return None
+    local = u.hostname in ("localhost", "127.0.0.1", "::1")
+    if not u.hostname or u.username or u.password or u.path not in ("", "/") or u.query or u.fragment or "*" in text or not (
+            u.scheme == "https" or u.scheme == "http" and local):
+        return None
+    host = f"[{u.hostname}]" if ":" in u.hostname else u.hostname
+    return f"{u.scheme}://{host}" + (f":{port}" if port and port != {"https": 443, "http": 80}[u.scheme] else "")
+
+
+def _secrets_for(names):
+    """({slot: value}, {slot: [origin, ...]}) for the secrets a call names, or ToolError with what to set."""
+    have, values, only_on = _secret_names(), {}, {}
+    for name in names:
+        if not SECRET_NAME.fullmatch(str(name)) or str(name).upper().endswith("_ORIGIN"):
+            raise ToolError(f"{str(name)[:40]!r} is not a secret's name: letters, digits and _")
+        at = next((k for k in have if k.upper() == name.upper()), None)
+        if at is None:
+            raise ToolError(f"no secret {name!r}: set {SECRET_VAR}{name.upper()} and {SECRET_VAR}{name.upper()}_ORIGIN in this "
+                            "server's environment; never pass its value in a call", f"secrets set: {', '.join(sorted(have)) or 'none'}")
+        if len(have[at]) < SECRET_MIN:
+            raise ToolError(f"secret {name!r} is shorter than {SECRET_MIN} characters, too short to keep out of what a page shows")
+        given = [o for o in os.environ.get(f"{SECRET_VAR}{at}_ORIGIN", "").split(",") if o.strip()]
+        origins = [_origin(o) for o in given]
+        if not origins or None in origins:
+            raise ToolError(f"secret {name!r} needs {SECRET_VAR}{at}_ORIGIN: the website it may be typed on, such as "
+                            "https://shop.example (https, no path; several with a comma between them)")
+        values[name], only_on[name] = have[at], origins
+    return values, only_on
+
+
 class ToolError(Exception):
     """A call that could not run. args: the reason, then any extra lines; `quoted`: an error the browser raised, which
     can quote the page (an element's markup and text, what a page script threw), fenced below them. str() is the tool's
@@ -133,12 +189,20 @@ def bounded(kind, typed=None):
         @functools.wraps(fn)
         async def call(*args, **kwargs):
             limit = TIMEOUTS[kind] + (TYPING_SECONDS_PER_CHAR * typed(kwargs) if typed else 0)
+            # A page can show what was typed in an earlier call: no reply and no model request ever holds a secret.
+            pairs = _secret_pairs()
+            hidden = SECRETS.set(pairs)
             try:
-                return await asyncio.wait_for(fn(*args, **kwargs), limit)
+                reply = await asyncio.wait_for(fn(*args, **kwargs), limit)
+                if not pairs:
+                    return reply
+                return hide(reply, pairs) if isinstance(reply, str) else [hide(r, pairs) if isinstance(r, str) else r for r in reply]
             except asyncio.TimeoutError:
                 return str(ToolError(f"timed out after {limit:g} s; raise {TIMEOUT_VARS[kind]} for slower pages",
                                      "the tab stays open: snapshot shows where it got to",
                                      f"open tabs: {', '.join(sorted(browser.tabs)) or 'none'}"))
+            finally:
+                SECRETS.reset(hidden)
         return call
     return wrap
 
@@ -359,6 +423,17 @@ SKILL_SAYS = {
 }
 
 
+WHY = {  # result["reason"], and what the caller can do about it
+    "needs_login": "the site wants a sign-in first: give browse the login with `secrets`, or let the user sign in in this tab, "
+                   "then continue with tab_id",
+    "bot_check": "the site checks for robots or refuses this visitor: the user can look at this tab",
+    "page_error": "the page shows an error or something that is not available: read it below",
+    "no_way_on": "nothing on the page leads on: snapshot shows what is there, act does one step",
+    "wrong_site": "a secret is only typed on the website it was set for",
+    "unsure": "check the page before relying on it",
+}
+
+
 def _untrusted(*parts):
     """Page-derived lines as one untrusted block (see untrusted.py): the note, then the lines between the tags, with
     anything that looks like a fence tag replaced, so the page cannot close the block and write from outside it."""
@@ -395,8 +470,11 @@ def _format(tab_id, result):
     # words around it do not.
     lines = [
         f"status: {result['status']}" + (f" ({_said(result['detail'])})" if result["detail"] else ""),
+        *([f"reason: {result['reason']} ({WHY[result['reason']]})"] if result.get("reason") in WHY else []),
         f"tab_id: {tab_id} (still open)" if tab_id else "tab: closed",
         defuse(f"url: {result['url']}"),
+        *([f"answer, word for word from the page: {_page(result['quote']['text'])}  p={result['quote']['probability']}"]
+          if result.get("quote") else []),
         f"steps: {result['actions']} actions, {result['decisions']} decisions, {result['elapsed_ms']} ms, "
         f"{(result.get('usage') or {}).get('requests', 0)} model requests",
         *([f"skill: {SKILL_SAYS[skill['used']].format(because=_said(skill.get('because')))}"]
@@ -530,7 +608,7 @@ def _field_line(n, f):
 @server.tool(annotations=CHANGES_PAGES)
 @bounded("task")
 async def browse(goal: str, ctx: Context, url: str | None = None, tab_id: str | None = None, confirm: bool = False,
-                 reuse: bool = True) -> str:
+                 reuse: bool = True, values: dict[str, str] | None = None, secrets: list[str] | None = None) -> str:
     """Carry out a task on a website in a Clearcote browser and return what the page says about it, as markdown.
 
     Args:
@@ -544,10 +622,16 @@ async def browse(goal: str, ctx: Context, url: str | None = None, tab_id: str | 
         reuse: A task started from a url is learned once and saved as a skill; the same goal from the same page is
             then replayed with no model calls (and repaired by the agent where the page changed). False: always
             work it out step by step, and save nothing.
+        values: Values for {{slots}} in the goal ("Search for {{query}}"): learned once, replayed with other values.
+        secrets: Names of secrets the goal types as {{NAME}} ("Log in as ann@shop.example with password {{SHOP}}", secrets
+            ["SHOP"]). The user sets the value and the website it belongs to in this server's environment; you never see
+            or pass the value, and it is typed on that website only. Never put a password in goal or values.
 
     Status values: done, blocked, needs_input (the goal lacks a value a field requires: call again
     with the same tab_id and a goal that includes it), needs_confirmation (confirm is on: the reply says which act
-    call goes ahead), budget (step limit reached), error.
+    call goes ahead), budget (step limit reached), error. With blocked and budget, `reason` says why: needs_login,
+    bot_check, page_error, wrong_site or no_way_on; a done with reason unsure needs a look at the page.
+    `answer` is the line of the page that answers the goal, copied from it, when the goal asks for information.
     Rows of a list of results on the final page are listed first, read without a model.
     The tab stays open so the user can see it; its tab_id is returned. If the task stopped, snapshot shows the tab
     as the agent sees it and act does one step there. The browser closes itself after a few idle minutes, which
@@ -556,6 +640,13 @@ async def browse(goal: str, ctx: Context, url: str | None = None, tab_id: str | 
     try:
         new_task = bool(url) and not tab_id
         await _refuse_private(url)
+        hidden, only_on = _secrets_for(secrets or [])
+        if clash := sorted(set(values or {}) & set(hidden)):
+            raise ToolError(f"{clash[0]!r} is in both values and secrets")
+        for name in hidden:
+            if token(name) not in canonical(goal):
+                raise ToolError(f"secret {name!r} is not in the goal: write {token(name)} where it has to be typed")
+        task = {"values": {**(values or {}), **hidden}, "secret": list(hidden), "only_on": only_on} if values or hidden else {}
         async with browser.use(tab_id, url) as (session, tab_id, tab):
 
             async def report(done):  # progress notifications; MCP logging is deprecated (SEP-2577)
@@ -565,9 +656,10 @@ async def browse(goal: str, ctx: Context, url: str | None = None, tab_id: str | 
             tab.view = None  # the task moves the page on: act needs a new snapshot afterwards
             if reuse and new_task:
                 result = await run_with_skill(session, goal, url=url, page=tab.page, store=SkillStore(),
-                                              on_step=report, confirm=confirm, said=True)
+                                              on_step=report, confirm=confirm, said=True, **task)
             else:
-                result = await run(session, goal, page=tab.page, on_step=report, confirm=confirm, said=True)
+                result = await run(session, goal, page=tab.page, on_step=report, confirm=confirm, said=True,
+                                   **task)
             for _ in range(60):  # up to 3 s for a tab the page opened to get its id
                 if not browser._adopting:
                     break

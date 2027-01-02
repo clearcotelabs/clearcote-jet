@@ -29,13 +29,13 @@ from urllib.parse import urlsplit
 
 from playwright.async_api import Error as PlaywrightError
 
-from .agent import SUBMIT_WAIT_SECONDS, _submits, ask, needs_values, run
+from .agent import SUBMIT_WAIT_SECONDS, _submits, ask, needs_values, run, typed_where
 from .browser import StalePage
 from .describe import (CONSENT, Quote, Said, irreversible, named, needs_asking, norm, pending_step, plain, same_control,
-                       shape, target_info, why_asked)
-from .model import screen_anchor, split_chunks
+                       shape, target_info, unclear, why_asked)
+from .model import RISKY_MIN, add_usage, estimate_usd, risky, screen_anchor, split_chunks
 from .shortcut import rows_from_json
-from .slots import SLOT, MissingValue, Values, canonical, each_string, slots
+from .slots import SLOT, MissingValue, Values, WrongSite, canonical, each_string, slots
 
 VERSION = 1
 TEMPLATE_VERSION = 2  # a skill with {{slots}}: an older Jet, which would type the tokens as they are, skips it
@@ -373,6 +373,7 @@ class _Walk:
         self.session, self.page, self.fill, self.confirm, self.approve = session, page, fill, confirm, approve
         self.on_step, self.trace, self.ms, self.state = on_step, trace, ms, None
         self.goal, self.edited = goal, edited  # the goal with this run's values in it
+        self.usage = {"input_tokens": 0, "output_tokens": 0, "requests": 0}  # only `confirm` ever asks the model something
 
     async def look(self, step=None):  # a link inside a closed menu is only offered when the menus are asked for
         menus = bool(step and step.get("in_menu"))
@@ -416,6 +417,8 @@ class _Walk:
             try:
                 out = await self.one(step, rec, n)
             except StalePage as e:
+                out = ("diverged", Said(f"step {n}: {e}"), None)
+            except WrongSite as e:  # the run takes over from here, and says so if it is still the wrong website
                 out = ("diverged", Said(f"step {n}: {e}"), None)
             except (PlaywrightError, ValueError) as e:  # a selector, an address or the page's JavaScript failed
                 out = ("diverged", Said(f"step {n} ({step['kind']}) failed: {str(e).splitlines()[0][:200]}"), None)
@@ -481,15 +484,30 @@ class _Walk:
             return None
         if step.get("selector"):
             label = step.get("label") or step["selector"]
-            if self.confirm and irreversible({"kind": kind, "label": label}):
+            if self.confirm and await self.final({"kind": kind, "label": label}):
                 stop = await self.confirmed({"kind": kind, "label": label, "role": None})
                 if stop:
                     return stop
             before = self.state
-            await s.act_on_selector(self.page, step["selector"], kind, self.fill.fill(step.get("text")))
+            text, where = await typed_where(s, self.page, None, self.fill, step.get("text"))
+            await s.act_on_selector(self.page, step["selector"], kind, text, **where)
             await self.record(kind, label, self.fill.show(rec.get("text")), before=before)
             return None
         return await self.located(step, rec, n)
+
+    async def final(self, action):
+        """With `confirm`: can this not be taken back? By its name, and where that does not say, by asking the model. Without
+        an answer the person is asked."""
+        if irreversible(action):
+            return True
+        if not unclear(action):
+            return False
+        try:
+            p, used, _ = await risky(self.goal, action, self.state)
+        except Exception:  # noqa: BLE001
+            return True
+        add_usage(self.usage, used)
+        return p >= RISKY_MIN
 
     async def confirmed(self, asked):
         """Ask before something that can't be taken back. None to go ahead, else how the replay stops."""
@@ -524,7 +542,7 @@ class _Walk:
             if not self.edited and "alike" not in step and any(k in action for k in ("checked", "pressed")):
                 return "diverged", Said(f"step {n} (", Quote(step["label"][:60]), ") was learned without its on/off "
                                         "state: learned again"), None
-        if self.confirm and irreversible(action):
+        if self.confirm and await self.final(action):
             asked = pending_step(action, state["actions"])
             stop = await self.confirmed(asked)
             if stop:
@@ -533,15 +551,18 @@ class _Walk:
             action = same_control(asked, state["actions"])
             if action is None:
                 return "diverged", Said(f"step {n} (", Quote(step["label"][:60]), ") was gone once it was confirmed"), None
+        async def act():
+            text, where = await typed_where(s, self.page, action, self.fill, step.get("text"))
+            await s.act(self.page, state, action, text, **where)
         try:
-            await s.act(self.page, state, action, self.fill.fill(step.get("text")))
+            await act()
         except StalePage:  # the page moved under the step: look again, once
             state = await self.look(step)
             action = find()
             try:
                 if action is None:
                     raise StalePage("gone")
-                await s.act(self.page, state, action, self.fill.fill(step.get("text")))
+                await act()
             except StalePage:
                 return "diverged", Said(f"step {n} (", Quote(step["label"][:60]), ") kept changing under the replay"), None
         await self.record(action["kind"], action["label"], self.fill.show(rec.get("text")), action=action, before=state)
@@ -552,6 +573,7 @@ async def _replay(session, skill, recorded, page, on_step, confirm, approve, fil
     started = time.perf_counter()
     ms = lambda: round((time.perf_counter() - started) * 1000)  # noqa: E731
     trace, rows, status, detail, pending, via, state = [], [], "done", None, None, "steps", None
+    asked = {"input_tokens": 0, "output_tokens": 0, "requests": 0}
     if skill.get("shortcut"):
         body = await session.fetch_json(page, skill["shortcut"])
         rows = rows_from_json(body, skill["shortcut"]) if body is not None else []
@@ -562,7 +584,7 @@ async def _replay(session, skill, recorded, page, on_step, confirm, approve, fil
 
         walk = _Walk(session, page, fill, confirm, approve, on_step, trace, ms,
                      goal=fill.show(skill.get("goal")) or "", edited=bool(skill.get("edited")))
-        walk.state = await session.observe(page)
+        walk.state, walk.usage = await session.observe(page), asked
         status, detail, pending = await walk.steps(skill["steps"], recorded, "")
         state = walk.state
         if status == "done":
@@ -587,7 +609,8 @@ async def _replay(session, skill, recorded, page, on_step, confirm, approve, fil
         "status": status, "detail": detail, "url": page.url, "title": await page.title(), "elapsed_ms": elapsed,
         "actions": len(trace), "decisions": 0, "text_calls": 0,
         "timing": {"decide_ms": 0, "value_ms": 0, "browser_ms": elapsed},
-        "usage": {"input_tokens": 0, "output_tokens": 0, "requests": 0, "estimated_usd": 0.0,
+        "reason": None, "quote": None,
+        "usage": {**asked, "estimated_usd": round(estimate_usd(asked["input_tokens"]), 6),
                   "text_model": {"input_tokens": 0, "output_tokens": 0, "requests": 0}},
         "stale": [], "trace": trace, "markdown": markdown, "block_scores": [], "items": rows,
         "skill": {"used": "shortcut" if via == "shortcut" else "replayed",
@@ -597,7 +620,7 @@ async def _replay(session, skill, recorded, page, on_step, confirm, approve, fil
 
 
 async def run_with_skill(session, goal, url=None, page=None, store=None, on_step=None, confirm=False, said=False,
-                         values=None, secret=(), approve=None, max_steps=None, live=None):
+                         values=None, secret=(), approve=None, max_steps=None, live=None, only_on=None):
     """run(), learned once: the first time a goal is run from a start page it is learned and saved as a skill; later
     times the skill is replayed with no model, and where the page changed the loop takes over and the skill is
     written again. result["skill"]["used"]: learned, replayed, shortcut or repaired.
@@ -609,7 +632,7 @@ async def run_with_skill(session, goal, url=None, page=None, store=None, on_step
     start_url = url or page.url
     store = store or SkillStore()
     templated = values is not None and bool(SLOT.search(goal or ""))
-    fill = Values(values, secret, live)
+    fill = Values(values, secret, live, only_on)
     key = canonical(goal) if templated else goal
     skill = store.get(key, start_url)
     if skill and templated and skill.get("slots") is None:
@@ -621,7 +644,7 @@ async def run_with_skill(session, goal, url=None, page=None, store=None, on_step
         result["skill"] = {"used": "replayed" if skill else None}
         return result if said else plain(result)
     loop = dict(on_step=on_step, confirm=confirm, learn=True, said=said, approve=approve, max_steps=max_steps,
-                values=values if templated else None, secret=secret, live=live if templated else None)
+                values=values if templated else None, secret=secret, live=live if templated else None, only_on=only_on if templated else None)
     if skill:
         result = await replay(session, skill, page, on_step=on_step, confirm=confirm, said=said, values=fill,
                               approve=approve)

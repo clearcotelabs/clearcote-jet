@@ -17,6 +17,11 @@ jobs:
         run: |
           pip install -e . pytest ruff
           ruff check .
+      - name: The package builds, and its page on PyPI would render
+        run: |
+          pip install build twine
+          python -m build
+          twine check --strict dist/*
       - name: Playwright's headless Chromium (for the tests that drive a real page)
         run: python -m playwright install --with-deps --only-shell chromium
       # The tests run with a temp directory of their own and must leave it as they found it (pytest's own

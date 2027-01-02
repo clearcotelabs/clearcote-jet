@@ -10,14 +10,15 @@ from playwright.async_api import Error as PlaywrightError
 
 from .browser import BrowserClosed, StalePage
 from .describe import (Quote, Said, as_number, best_list, end_lines, irreversible, lookalike, named_alike, needs_asking, next_of,
-                       only_looks, pending_step, plain, same_control, searchlike, starts_over, target_info, turns_page, typed_in_vain,
+                       only_looks, pending_step, plain, same_control, searchlike, starts_over, target_info, turns_page, typed_in_vain, unclear,
                        uncalculated, unlisted, unsaved, unsearched, why_asked, without_unit)
-from .model import (MAX_RANKED_BLOCKS, MET_MIN, NeedsInput, add_usage, answered, choose, estimate_usd, field_context, field_text, goal_met,
-                    page_view, rank_blocks, resolve, resolve_redirects, screen_anchor, split_chunks, weigh)
-from .questions import MAX_SCROLL_STREAK, MAX_STEPS, MENU_SCROLL_STREAK
+from .model import (MAX_RANKED_BLOCKS, MET_MIN, RISKY_MIN, UNFINISHED_MIN, NeedsInput, add_usage, answered, choose, estimate_usd, field_context, field_text, goal_met,
+                    page_view, quote_for, rank_blocks, resolve, resolve_redirects, risky, screen_anchor, split_chunks, unfinished, weigh,
+                    why_stopped)
+from .questions import MAX_SCROLL_STREAK, MAX_STEPS, MENU_SCROLL_STREAK, UNSENT
 from .rank import opened, ranking, ranks_by, same_item, value
 from .shortcut import find_shortcut
-from .slots import SECRETS, SLOT, MissingValue, Values, each_string, slots, token
+from .slots import SECRETS, SLOT, MissingValue, Values, WrongSite, each_string, slots, token
 
 TOP_BLOCKS = 8
 # Before a run ends as blocked, the page gets this long to change (results loading, a control turning on).
@@ -329,6 +330,41 @@ def anchored(goal, start_url, url):
             "mean that page, not the page shown now.)")
 
 
+def something_entered(history):
+    """A value was typed or chosen, or a tick put on or off, and nothing was pressed after it."""
+    for h in reversed(history):
+        if h["kind"] in ("fill", "select") or h.get("was") is not None:
+            return True
+        if h["kind"] in ("click", "key", "back"):
+            return False
+    return False
+
+
+def _said(text, history):
+    """A page's text without the lines that only show what was typed or chosen."""
+    typed = {(h.get("text") or h["action"].split(" → ")[-1]).strip().casefold() for h in history if h["kind"] in ("fill", "select")}
+    return [line for line in (" ".join(x.split()) for x in text.splitlines()) if line and line.casefold() not in typed]
+
+
+def pressed_already(action, state, history):
+    """This control was pressed on this page, and nothing was entered since: pressing it once more would do it twice."""
+    for h in reversed(history):
+        if _page_of(h["url"]) != _page_of(state["url"]) or h["kind"] in ("fill", "select") or h.get("was") is not None:
+            return False
+        if h["kind"] == "click" and h["action"] == action.get("label"):
+            return not only_looks(action) and not STEPPER.search(action["label"])
+    return False
+
+
+async def typed_where(session, page, action, fill, text):
+    """What to hand to Session.act for `text`: its {{slots}} filled in, and for a secret that is kept for one website, where
+    it may go. WrongSite when the page or the field's frame is on another one."""
+    sites = fill.sites(text)
+    if sites is None:
+        return fill.fill(text), {}
+    return fill.fill(text, await session.origins(page, action)), {"only_on": sites}
+
+
 async def _check_answered(goal, start_url, shown, history):
     """model.answered, where a failed request is no answer (the check is a bonus: the run goes on as it would)."""
     try:
@@ -377,7 +413,7 @@ async def ask(approve, pending, detail):
 
 
 async def run(session, goal, url=None, page=None, on_step=None, history=None, confirm=False, learn=False,
-              said=False, values=None, secret=(), approve=None, max_steps=None, live=None):
+              said=False, values=None, secret=(), approve=None, max_steps=None, live=None, only_on=None):
     """Run one goal in a tab. Returns a result dict; the tab is left open for the caller to close.
 
     history: steps already done in this tab (a replayed skill that lost its way), so the loop carries on from them.
@@ -394,17 +430,22 @@ async def run(session, goal, url=None, page=None, on_step=None, history=None, co
         ends the run at once with status needs_input. values=None: the goal is taken as it is written.
     max_steps: at most this many actions (default questions.MAX_STEPS).
     live: {slot: 2FA secret} (totp.py): that slot types the code of the moment it is typed, and is secret.
+    only_on: {slot: [origin, ...]}: a secret slot that is typed on these websites only; on another the run ends blocked
+        with reason wrong_site.
+    result["reason"] says why a run did not simply finish: needs_login, bot_check, page_error, wrong_site or no_way_on with
+        blocked and budget; unsure with a done that a second look doubted. result["quote"]: the line of the page that
+        answers the goal ({text, url, probability}), copied from it; None when the goal asks for no information.
     A finished run carries `items`: the rows of the page's list of results, read without a model (empty if none).
     """
     page = page or await session.new_tab(url)
-    fill = Values(values, secret, live)
+    fill = Values(values, secret, live, only_on)
     templated = values is not None
     if templated:
         if missing := fill.missing(slots(goal)):
             return needs_values(page, missing)
         goal = fill.for_model(goal)
     secrets = fill.secrets() if templated else ()
-    hidden = SECRETS.set(secrets)  # model.post_json takes these out of every request
+    hidden = SECRETS.set((*secrets, *SECRETS.get()))  # model.post_json takes these out of every request
     try:
         result = await _run(session, goal, page, on_step, history, confirm, learn, approve, max_steps or MAX_STEPS,
                             fill if templated else None)
@@ -426,6 +467,9 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
     status, detail, verdict, window, scores = "blocked", None, None, [], []
     items, learned, pending, approved = [], None, None, None
     capture = session.capture_json(page) if learn else None
+    reason = quote = None  # why it stopped (model.STOPPED and others), for the caller; the line of the page that answers
+    before_entry, doubted_at = None, -1  # the page's text before the last values were entered; steps done at the last doubt
+    finish_checked, risks = set(), {}  # pages where DONE was checked for a press left out; (page, label, row) -> may be final
     # Pages where the links inside closed menus (and the controls scrolled away inside a scroll box of their own) are
     # offered too, because the run got stuck there: the model chose BLOCKED, or scrolled MENU_SCROLL_STREAK times in a
     # row. Elsewhere they stay out, as every offered link costs tokens in every decision.
@@ -687,6 +731,9 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                     "kind") == "click" and a["label"].strip().casefold() == goal.strip(" .!?").casefold()]) and only_looks(one[0]):
                 action, operation = one[0], "CLICK"  # the goal is only the name of a link here ("ann visser"): open it
                 decision = {**decision, "action": action, "operation": operation}
+            if (operation == "CLICK" and doubts.get(_page_of(state["url"])) == UNSENT and pressed_already(action, state, history)):
+                action, operation = {"kind": "done", "label": "DONE"}, "DONE"  # a second look must not send a form twice
+                decision = {**decision, "action": action, "operation": operation}
             if operation in ("DONE", "BLOCKED") and (save := unsaved(goal, state, history) or uncalculated(state, history)
                                                      or operation == "DONE" and unsearched(goal, state, history)):
                 action, operation = save, "CLICK"
@@ -845,6 +892,27 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                         "with the goal, and look for the exact page or item. DONE only if it is right after all.")
                     state, verdict = {**state, "doubt": doubts[_page_of(state["url"])]}, None
                     continue
+            if (operation == "DONE" and _page_of(state["url"]) not in finish_checked and _page_of(state["url"]) not in doubts
+                    and len(doubts) < MAX_DOUBTS and something_entered(history)):
+                # Something typed or chosen that the page never took in (no Calculate, no Save) reads as done: the values are
+                # there. Asked once per page. The button it names is pressed; one that can't be taken back is left to the model, which
+                # decides again with that said, and its second DONE stands.
+                finish_checked.add(_page_of(state["url"]))
+                try:
+                    left, send, used, took = await unfinished(goal, history, state, before_entry is not None and
+                                                              _said(before_entry, history) == _said(state["text"], history))
+                except Exception:  # noqa: BLE001  a bonus: without an answer DONE stands
+                    left, send, used, took = 0, None, {}, 0
+                add_usage(decide_usage, used)
+                timing["decide_ms"] += took
+                if left >= UNFINISHED_MIN and send and not irreversible(send):
+                    action, operation = send, "CLICK"
+                    decision = {**decision, "action": action, "operation": operation}
+                elif left >= UNFINISHED_MIN:
+                    doubted_at = len(history)
+                    doubts[_page_of(state["url"])] = UNSENT
+                    state, verdict = {**state, "doubt": UNSENT}, None
+                    continue
             if operation in {"DONE", "BLOCKED"}:
                 # The same verdict twice in a row on the same URL stands even if the page is still changing (late
                 # widgets, live counters): deciding again would cost another full request for the same answer.
@@ -859,6 +927,8 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                 if operation == "BLOCKED" and await go_back():
                     continue
                 status = operation.lower()
+                if status == "done" and doubts.get(_page_of(state["url"])) == UNSENT and doubted_at == len(history):
+                    reason, detail = "unsure", "probably done: a second look was not sure of it, so check the page"
                 if status == "blocked" and (void := no_value.get(_page_of(state["url"]))):
                     status, detail = "needs_input", Said("No value in the goal for field: ", Quote(void, bare=True))
                 break
@@ -926,7 +996,19 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                                               or a.get("kind") != action["kind"]]}
                 if any(a.get("kind") in ("click", "fill", "select") for a in state["actions"]):
                     continue
-            if confirm and needs_asking(action, history) and not (approved and same_control(approved, [action])):
+            ask_first = confirm and not (approved and same_control(approved, [action]))
+            if ask_first and not (ask_first := needs_asking(action, history)) and unclear(action):
+                # "Proceed" does not say whether it opens a page or places the order: the model is asked. No answer: ask the person.
+                at = (_page_of(state["url"]), action["label"], action.get("item"), state.get("text"))
+                if at not in risks:
+                    try:
+                        risks[at], used, took = await risky(goal, action, state)
+                    except Exception:  # noqa: BLE001
+                        risks[at], used, took = 1, {}, 0
+                    add_usage(decide_usage, used)
+                    timing["decide_ms"] += took
+                ask_first = risks[at] >= RISKY_MIN
+            if ask_first:
                 asked = pending_step(action, state["actions"], history)
                 why = why_asked(asked)
                 if approve is None:
@@ -974,7 +1056,13 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                 # a {{slot}} the model chose is typed as its value; the trace keeps the token
                 if action["kind"] == "click":
                     await note_links()
-                await session.act(page, state, action, fill.fill(text) if fill else text)
+                if action["kind"] in ("fill", "select") and not something_entered(history) or action.get("checked") is not None:
+                    before_entry = state["text"]
+                keys_to_press, where = await typed_where(session, page, action, fill, text) if fill else (text, {})
+                await session.act(page, state, action, keys_to_press, **where)
+            except WrongSite as e:
+                status, reason, detail = "blocked", "wrong_site", str(e)
+                break
             except MissingValue as e:
                 status, detail = "needs_input", Said("No value given for ", Quote(token(str(e)), bare=True))
                 break
@@ -1102,6 +1190,13 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
             # The other page was no better: end on the one the run had already found.
             if _page_of(state["url"]) == _page_of(settled["url"]) or await open_instead(settled):
                 status, detail = "done", "the page found first is the closest to what the goal asks for"
+        if status in ("blocked", "budget") and reason is None:
+            try:
+                reason, used, took = await why_stopped(goal, history, state)
+            except Exception:  # noqa: BLE001  it only explains the stop
+                reason, used, took = None, {}, 0
+            add_usage(decide_usage, used)
+            timing["decide_ms"] += took
         elapsed = ms()
         chunks = split_chunks(await session.settled_markdown(page))
         # The answer is where the run ended: rank the blocks around the final screen. A run that did not finish has
@@ -1121,10 +1216,19 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                 timing["value_ms"] += info["latency_ms"]
                 add_usage(text_usage, info.get("usage"))
             if evidence:
-                status, detail = "done", Said("the page shows what the goal asks for: ", Quote(evidence))
+                status, reason, detail = "done", None, Said("the page shows what the goal asks for: ", Quote(evidence))
         if status == "done":
             scores, rank_usage = await rank_blocks(goal, window)
             add_usage(decide_usage, rank_usage)
+            try:
+                best = sorted(range(len(scores)), key=lambda i: -scores[i])[:3]
+                quote, used, took = await quote_for(goal, [window[i] for i in best if scores[i] >= 0.5] or [window[i] for i in best[:1]])
+            except Exception:  # noqa: BLE001  the answer is in the markdown all the same
+                quote, used, took = None, {}, 0
+            add_usage(decide_usage, used)
+            timing["decide_ms"] += took
+            quote = {**quote, "url": page.url} if quote and reason is None else None
+            elapsed = ms()
         title = "" if getattr(page, "_ca_dialog", None) is not None else await page.title()
         if status == "done":
             found = best_list(await session.lists(page))  # the page's list of results, read with no model
@@ -1148,9 +1252,11 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
     keep = [i for i in ranked if scores[i] >= 0.5][:TOP_BLOCKS] or ranked[:3] or list(range(min(3, len(window))))
     result = {
         "status": status,
+        "reason": reason,
         "detail": detail,
         "url": page.url,
         "title": title,
+        "quote": quote,
         "elapsed_ms": elapsed,
         "actions": len(history),
         "decisions": decisions,

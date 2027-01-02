@@ -64,6 +64,10 @@ class MissingValue(Exception):
     """A slot the task needs has no value; str() is the slot's name."""
 
 
+class WrongSite(Exception):
+    """A secret kept for one website was about to be typed on another; str() says which and where."""
+
+
 def token(name):
     return "{{" + name + "}}"
 
@@ -81,13 +85,15 @@ def canonical(text):
 class Values:
     """The values for one run of a template; the names in `secret` are never shown to the model or written down."""
 
-    def __init__(self, values=None, secret=(), live=None):
+    def __init__(self, values=None, secret=(), live=None, only_on=None):
         """live: {slot: 2FA secret} (totp.py). Such a slot's value is the code at the moment it is used, and it is
-        always secret."""
+        always secret.
+        only_on: {slot: [origin, ...]}: a secret that is typed on these websites and nowhere else (see fill)."""
         plain = {str(k): "" if v is None else str(v) for k, v in (values or {}).items()}
         self.live = {str(k): totp.parse(v) for k, v in (live or {}).items()}
         self.values = _LiveValues(plain, self.live)
-        self.secret = {str(s) for s in secret or ()} | set(self.live)
+        self.only_on = {str(k): frozenset(v) for k, v in (only_on or {}).items()}
+        self.secret = {str(s) for s in secret or ()} | set(self.live) | set(self.only_on)
 
     def __bool__(self):
         return bool(self.values)
@@ -101,15 +107,29 @@ class Values:
                         else token(m.group(1)), template or "")
 
     def fill_static(self, text):
-        """fill(), but a live slot's token stays: its code is worked out when it is typed (fill() then)."""
-        if text is None or not self.live:
+        """fill(), but a live slot's token stays: its code is worked out when it is typed (fill() then). So does that of a
+        secret kept for one website: where it is typed is only known then."""
+        if text is None or not (self.live or self.only_on):
             return self.fill(text)
-        return SLOT.sub(lambda m: m.group(0) if m.group(1) in self.live else self.fill(m.group(0)), text)
+        return SLOT.sub(lambda m: m.group(0) if m.group(1) in self.live or m.group(1) in self.only_on
+                        else self.fill(m.group(0)), text)
 
-    def fill(self, text):
-        """The keys to press for `text`: every token replaced by its value. MissingValue for a token with none."""
+    def sites(self, text):
+        """The websites `text` may be typed on: None for anywhere, else a set of origins (empty: nowhere)."""
+        kept = [self.only_on[n] for n in slots(text) if n in self.only_on]
+        return frozenset.intersection(*kept) if kept else None
+
+    def fill(self, text, at=()):
+        """The keys to press for `text`: every token replaced by its value. MissingValue for a token with none.
+        at: the origins of the page and of the frame it is typed in. WrongSite for a secret that is not kept for them, and
+        for one used where nothing is typed (an address, a script)."""
         if text is None:
             return None
+        allowed = self.sites(text)
+        if allowed is not None and not (at and all(o in allowed for o in at)):
+            names = ", ".join(token(n) for n in slots(text) if n in self.only_on)
+            raise WrongSite(f"{names} is only typed on {', '.join(sorted(allowed)) or 'no website'}, not on "
+                            + (", ".join(dict.fromkeys(str(o) for o in at)) or "an unknown page"))
 
         def value(m):
             if m.group(1) not in self.values:

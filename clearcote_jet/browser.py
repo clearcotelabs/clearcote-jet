@@ -14,12 +14,14 @@ import logging
 import random
 import re
 import sys
+from urllib.parse import urlsplit
 from pathlib import Path
 from urllib.parse import quote
 
 from clearcote.async_api import launch_persistent_context
 from .dates import field_value
 from .model import NeedsInput
+from .slots import WrongSite
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import async_playwright
 
@@ -656,7 +658,16 @@ class Session:
             self.last_diff = _marker_diff(state["marker"], current["marker"])  # reported in the stale list
         return same
 
-    async def act(self, page, state, action, text=None):
+    async def origins(self, page, action=None):
+        """The website of the page and of the frame a field is in, as the browser has them now."""
+        if (action or {}).get("dialog"):  # its page answers nothing while the dialog is open
+            at = urlsplit(page.url)
+            return (f"{at.scheme}://{at.netloc}",)
+        frame = (action or {}).get("frame")
+        return tuple([await self._eval(page, "self.origin", f) for f in ((None, frame) if frame else (None,))])
+
+    async def act(self, page, state, action, text=None, only_on=None):
+        """only_on: type `text` only while the page and the field's frame are on one of these origins."""
         self.check_open(page)
         if not await self.fresh(page, state, action):
             raise StalePage("Page changed since this decision. Observe again.")
@@ -667,7 +678,7 @@ class Session:
         # for the page's click handler, which waits for the dialog). So the step ends as soon as a dialog opens; the
         # rest of it finishes when the dialog is answered (answer_dialog).
         watch_dialogs(page)
-        job = asyncio.ensure_future(self._act(page, state, action, text))
+        job = asyncio.ensure_future(self._act(page, state, action, text, *([only_on] if only_on is not None else [])))
         try:
             while not job.done():
                 if getattr(page, "_ca_dialog", None) is not None:
@@ -681,7 +692,7 @@ class Session:
             raise
         return job.result()
 
-    async def _act(self, page, state, action, text=None):
+    async def _act(self, page, state, action, text=None, only_on=None):
         kind = action["kind"]
         if kind == "key":
             if action["key"] == "Enter":
@@ -746,6 +757,8 @@ class Session:
             await page.keyboard.press("Backspace")
             if self.humanize:
                 await asyncio.sleep(random.uniform(0.05, 0.15))
+            if only_on is not None and not all(o in only_on for o in await self.origins(page, action)):
+                raise WrongSite("the page went to another website before the secret was typed")
             await page.keyboard.type(text)  # humanized per-key typing when humanize is on
 
     async def _leave_suggestion(self, page):
@@ -1203,7 +1216,7 @@ class Session:
         except PlaywrightError as e:
             raise ValueError(f"not a CSS selector: {css}") from e
 
-    async def act_on_selector(self, page, css, kind, text=None):
+    async def act_on_selector(self, page, css, kind, text=None, only_on=None):
         """Click, or click and type into, the first element matching a CSS selector, along the same mouse path."""
         self.check_open(page)
         try:
@@ -1220,6 +1233,8 @@ class Session:
         if kind == "fill":
             await page.keyboard.press(SELECT_ALL)
             await page.keyboard.press("Backspace")
+            if only_on is not None and not all(o in only_on for o in await self.origins(page)):
+                raise WrongSite("the page went to another website before the secret was typed")
             await page.keyboard.type(text or "")
 
     async def fetch_json(self, page, request):
