@@ -518,7 +518,8 @@
       if (p!=='fixed' && p!=='sticky') continue;
       if (n.contains(e) || n.closest('dialog,[role="dialog"],[aria-modal="true"]')) return false;
       const r=n.getBoundingClientRect();
-      return r.height<=innerHeight/3 && (r.top<=4 || r.bottom>=innerHeight-4);
+      // A cookie bar often floats a little off the edge (hostelworld.com: 32 px), and hid most of a calendar's days.
+      return r.height<=innerHeight/3 && (r.top<=4 || r.bottom>=innerHeight-4 || (r.bottom>=innerHeight-48 && r.width>=innerWidth*0.6));
     }
     return false;
   };
@@ -644,6 +645,37 @@
     for (const c of group)
       if (c.beside && !c.label.toLowerCase().includes(c.beside.toLowerCase()))
         c.label=(c.beside+' '+c.label).slice(0,200);
+  }
+  // A calendar: a block with a month of day numbers and one heading such as "April 2027". Its days are bare numbers, two
+  // months side by side have every day twice, and its arrows are often named after nothing but the month they open. Told by
+  // its shape, so in any language: a day gets its month, a wordless arrow beside the heading says which way it goes.
+  const bare=p=>/^(0?[1-9]|[12]\d|3[01])$/.test(p.label);
+  if (picked.filter(bare).length>=7) {
+    const blocks=new Map(), TITLE=/^(?=.*\p{L})(?=.*(19|20)\d\d)[^\n]{6,24}$/u;
+    const titles=b=>{
+      if (!blocks.has(b)) {
+        const leaves=[...b.querySelectorAll('*')].filter(x=>!x.childElementCount).map(x=>(x.textContent||'').trim());
+        const days=leaves.filter(w=>/^(0?[1-9]|[12]\d|3[01])$/.test(w)).length;
+        blocks.set(b,days>=28 && days<=200 ? leaves.filter(l=>TITLE.test(l)) : []);
+      }
+      return blocks.get(b);
+    };
+    const around=e=>{ let b=e.parentElement; for (let i=0;b && b!==document.body && i<8;i++,b=b.parentElement) if (titles(b).length) return b; return null; };
+    const arrows=new Map(), months=new Set();
+    for (const p of picked) {
+      const day=bare(p);
+      if (!day && (p.rname!=='button' || /[\p{L}\d]/u.test(p.e.innerText||''))) continue;
+      const b=around(p.e); if (!b) continue;
+      if (day) { if (titles(b).length===1) { months.add(titles(b)[0]); p.label+=' ('+titles(b)[0]+')'; } continue; }
+      const t=[...b.querySelectorAll('*')].find(x=>!x.childElementCount && titles(b).includes((x.textContent||'').trim()));
+      const head=t?.getBoundingClientRect(), box=p.e.getBoundingClientRect();
+      if (!head || Math.abs(head.top+head.height/2-box.top-box.height/2)>30) continue;
+      const side=box.left>=head.right-2 ? 'next month' : box.right<=head.left+2 ? 'previous month' : '';
+      if (side) arrows.set(p,side);
+    }
+    // Two arrows on one side are a month and a year, and then which is which can't be told from here.
+    for (const [p,side] of arrows)
+      if ([...arrows.values()].filter(s=>s===side).length===1 && !/next|prev|forward|back/i.test(p.label)) p.label=('Calendar: '+side+' (now showing '+[...months].join(' and ')+')').slice(0,200);
   }
   for (const {e,rname,label,covered,panel} of picked) {
     const base={node:identity(e),role:rname,label,...(rname==='datefield' ? {date:e.type} : {}),...(covered ? {covered:true} : {}),
