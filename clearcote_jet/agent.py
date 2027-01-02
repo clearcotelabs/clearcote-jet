@@ -9,9 +9,9 @@ from urllib.parse import urlsplit
 from playwright.async_api import Error as PlaywrightError
 
 from .browser import BrowserClosed, StalePage
-from .describe import (Quote, Said, as_number, best_list, end_lines, irreversible, lookalike, named_alike, needs_asking, only_looks,
-                       pending_step, plain, same_control, searchlike, target_info, turns_page, uncalculated,
-                       unlisted, unsaved, why_asked)
+from .describe import (Quote, Said, as_number, best_list, end_lines, irreversible, lookalike, named_alike, needs_asking, next_of,
+                       only_looks, pending_step, plain, same_control, searchlike, starts_over, target_info, turns_page, typed_in_vain,
+                       uncalculated, unlisted, unsaved, unsearched, why_asked, without_unit)
 from .model import (MAX_RANKED_BLOCKS, MET_MIN, NeedsInput, add_usage, answered, choose, estimate_usd, field_context, field_text, goal_met,
                     page_view, rank_blocks, resolve, resolve_redirects, screen_anchor, split_chunks, weigh)
 from .questions import MAX_SCROLL_STREAK, MAX_STEPS, MENU_SCROLL_STREAK
@@ -687,7 +687,8 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                     "kind") == "click" and a["label"].strip().casefold() == goal.strip(" .!?").casefold()]) and only_looks(one[0]):
                 action, operation = one[0], "CLICK"  # the goal is only the name of a link here ("ann visser"): open it
                 decision = {**decision, "action": action, "operation": operation}
-            if operation in ("DONE", "BLOCKED") and (save := unsaved(goal, state, history) or uncalculated(state, history)):
+            if operation in ("DONE", "BLOCKED") and (save := unsaved(goal, state, history) or uncalculated(state, history)
+                                                     or operation == "DONE" and unsearched(goal, state, history)):
                 action, operation = save, "CLICK"
                 decision = {**decision, "action": action, "operation": operation}
             if operation == "CLICK" and guesses(action, decision.get("clicks") or []):
@@ -725,7 +726,7 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                      and history[-1]["action"] == action["label"] and history[-1]["url"] == state["url"]
                      and history[-1].get("role") == "button" and not only_looks(action)
                      and not STEPPER.search(action["label"]) and not _short_of_count(goal, history, state))
-            if ((operation == "BLOCKED" or again) and state["marker"] not in asked_met
+            if ((operation == "BLOCKED" or again or operation == "TYPE_TEXT" and starts_over(action, state, history)) and state["marker"] not in asked_met
                     and any(h["kind"] in ("click", "fill", "select", "key") for h in history)):
                 # Nothing left to do is not the same as stuck: ask before waiting, looking further or guessing. And
                 # before pressing the button that just worked once more (2026-12-31: a lamp put in the cart twice).
@@ -965,6 +966,8 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                         timing["value_ms"] += text_info["latency_ms"]
                         add_usage(decide_usage if text_info.get("billed") else text_usage,
                                   text_info.get("usage"))
+                        if action["kind"] == "fill":
+                            text = without_unit(next_of(text, action, state, history), action, state)
                         if action.get("role") == "spinbutton":
                             text = as_number(text)
                         pending_text = (key, text, text_info)
@@ -1045,6 +1048,9 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
             if files := getattr(page, "_ca_files", None):
                 history[-1]["downloaded"], page._ca_files = ", ".join(files)[:200], []
             history[-1]["page_changed"] = new_state["marker"] != state["marker"]
+            if typed_in_vain(history):
+                unreachable.add((_page_of(new_state["url"]), action["label"]))
+                new_state = {**new_state, "actions": [a for a in new_state["actions"] if a["label"] != action["label"]]}
             counter = _counted(state["text"], new_state["text"], action)
             if not history[-1]["page_changed"] and action["kind"] == "click" and hasattr(session, "opened_tab"):
                 # The click opened a tab of its own (target=_blank): the task goes on there. Not when this page moved on
