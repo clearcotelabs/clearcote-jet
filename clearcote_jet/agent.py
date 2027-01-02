@@ -13,10 +13,10 @@ from .browser import BrowserClosed, StalePage
 from .describe import (Quote, Said, as_number, best_list, end_lines, irreversible, lookalike, named_alike, needs_asking, next_of,
                        only_looks, pending_step, plain, same_control, searchlike, starts_over, target_info, turns_page, typed_in_vain, unclear,
                        uncalculated, unlisted, unsaved, unsearched, why_asked, without_unit)
-from .model import (MAX_RANKED_BLOCKS, MET_MIN, NEIGHBOUR_MIN, RISKY_MIN, UNFINISHED_MIN, NeedsInput, add_usage, answered, choose, estimate_usd, field_context, field_text, finished, goal_met,
+from .model import (KIND_MIN, MAX_RANKED_BLOCKS, MET_MIN, NEIGHBOUR_MIN, RISKY_MIN, UNFINISHED_MIN, NeedsInput, add_usage, answered, choose, estimate_usd, field_context, field_text, finished, goal_met,
                     page_view, quote_for, rank_blocks, second_look, resolve, resolve_redirects, risky, screen_anchor, split_chunks, twice, unfinished, weigh,
                     why_stopped)
-from .questions import MAX_SCROLL_STREAK, MAX_STEPS, MENU_SCROLL_STREAK, NEXT_DOOR, UNSENT
+from .questions import MAX_SCROLL_STREAK, MAX_STEPS, MENU_SCROLL_STREAK, NEXT_DOOR, OTHER_KIND, UNSENT
 from .rank import opened, ranking, ranks_by, same_item, value
 from .shortcut import find_shortcut
 from .slots import SECRETS, SLOT, MissingValue, Values, WrongSite, each_string, slots, token
@@ -927,7 +927,8 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                 add_usage(decide_usage, used)
                 timing["decide_ms"] += took
                 if not met:
-                    doubts[_page_of(state["url"])] = NEXT_DOOR if said.get("neighbour", 0) >= NEIGHBOUR_MIN else (
+                    doubts[_page_of(state["url"])] = OTHER_KIND if said.get("kind", 0) >= KIND_MIN else NEXT_DOOR if said.get(
+                        "neighbour", 0) >= NEIGHBOUR_MIN else (
                         "This page was checked and is probably not what the goal asks for: compare its title and address "
                         "with the goal, and look for the exact page or item. DONE only if it is right after all.")
                     state, verdict = {**state, "doubt": doubts[_page_of(state["url"])]}, None
