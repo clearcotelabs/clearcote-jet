@@ -114,6 +114,8 @@ async def stand_in(url, key, body, headers=None):
     questions = body["questions"]
     if "blocks" in body["state"]:
         return {"answers": {q: {"noul": 0.9} for q in questions}}
+    if "operation" not in questions:  # a yes/no question beside the plan (does the goal ask for made-up values?): no
+        return {"answers": {q: {"noul": 0.05} for q in questions}}
     op, label = PLAN.pop(0)
     criteria = questions["operation"]["criteria"]
     assert op in criteria, f"{op} not offered: {list(criteria)}"
