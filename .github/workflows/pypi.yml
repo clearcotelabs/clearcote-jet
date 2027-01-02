@@ -1,0 +1,58 @@
+# Publishes `clearcote-jet` to PyPI when a tag v<version> is pushed, by trusted publishing: no PyPI token is stored.
+# Registered on pypi.org with this file's name (pypi.yml) and the environment name (pypi), which needs a person's approval.
+name: Publish to PyPI
+
+on:
+  push:
+    tags: ["v*"]
+
+concurrency:
+  group: publish-pypi
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    needs: ci
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: The tag, pyproject.toml and __init__.py name the same version
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          project="$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])")"
+          module="$(sed -n 's/^__version__ = "\(.*\)"/\1/p' clearcote_jet/__init__.py)"
+          echo "tag=$tag pyproject=$project __init__=$module"
+          [ "$tag" = "$project" ] && [ "$tag" = "$module" ]
+      - name: Build
+        run: |
+          pip install build twine
+          python -m build
+          twine check --strict dist/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/clearcote-jet
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1

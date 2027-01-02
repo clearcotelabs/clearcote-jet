@@ -156,7 +156,9 @@ def only_looks(action):
 
 SAVE = re.compile(r"\W*(?:save|apply|update|opslaan|bewaren|toepassen|speichern|übernehmen|enregistrer|appliquer|guardar|"
                   r"aplicar|salvar|salva)(?: (?!as\b|for\b|to\b)\w+){0,3}\W*", re.I)
-NOT_SAVE = re.compile(r"\b(?:don'?t|do not|not|without|never|niet|zonder|nicht|ohne|sans|sin)\b[^.]{0,30}\b(?:sav|submit|send|appl|opslaan|speicher)", re.I)
+NOT_SAVE = re.compile(r"\b(?:don'?t|do not|not|without|never|niet|zonder|nicht|ohne|sans|sin)\b[^.]{0,30}\b(?:sav|submit|send|appl|opslaan|speicher)|"
+                      r"\b(?:sav|submit|send|appl|sla|opslaan|speicher)[^.]{0,30}\b(?:my ?self|our ?selves|zelf|selbst|selber)\b|"
+                      r"\b(?:my ?self|zelf|selbst|selber)\b[^.]{0,30}\b(?:sav|submit|send|appl|opslaan|speicher)", re.I)
 
 
 def unsaved(goal, state, history):
@@ -361,6 +363,20 @@ def needs_asking(action, history):
     if action.get("kind") == "key" and action.get("key") == "Enter":
         return not (history and history[-1].get("kind") == "fill" and searchlike(history[-1]))
     return irreversible(action)
+
+
+# A name that says "go on" and not what happens then.
+GOES_ON = re.compile(r"^\W*(?:proceed|continue|ok(?:ay)?|yes|go ahead|next|complete|done|agree|accept|i agree|doorgaan|ga (?:door|verder)|"
+                     r"verder|akkoord|ja|weiter|fortfahren|continuer|oui|continuar|sí|aceptar|continua|avanti|sì|dalej|fortsätt)\b", re.I)
+
+
+def unclear(action):
+    """With `confirm`: a click the word list lets through though its name does not say that it only shows something. What it
+    does is asked of the model (model.risky). Ticks and choices are not: they can be put back."""
+    if action.get("kind") != "click" or irreversible(action) or action.get("role") not in ("button", "link", "menuitem", None):
+        return False
+    label = " ".join((action.get("label") or "").split())
+    return not only_looks(action) or bool(GOES_ON.search(label))
 
 
 def pending_step(action, actions, history=()):

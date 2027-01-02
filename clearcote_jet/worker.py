@@ -33,7 +33,7 @@ from .slots import Values, each_string
 
 MARKDOWN_LIMIT = 4000
 ITEMS_LIMIT = 200
-RESULT_KEYS = ("status", "detail", "url", "title", "elapsed_ms", "actions", "decisions", "text_calls", "timing",
+RESULT_KEYS = ("status", "reason", "detail", "url", "title", "quote", "elapsed_ms", "actions", "decisions", "text_calls", "timing",
                "usage", "skill", "pending", "stale")
 
 

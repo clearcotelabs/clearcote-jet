@@ -44,7 +44,7 @@ Jet did, how sure it was, and how long it took to decide. [Watch the MP4](docs/d
 ```bash
 git clone https://github.com/clearcotelabs/clearcote-jet && cd clearcote-jet
 pip install -e .
-cp .env.example .env          # add TYPESAFE_API_KEY
+cp .env.example .env          # add TYPESAFE_API_KEY, or OPENROUTER_API_KEY
 python examples/run_task.py   # watch it find the next UK bank holiday, cursor drawn
 ```
 
@@ -299,13 +299,28 @@ Your assistant gets these tools:
 
 | Tool | What it does |
 |---|---|
-| `browse(goal, url?, tab_id?, confirm?, reuse?)` | runs a whole task and returns every step, the rows of any list of results, and the page content. A task started from a `url` is learned once and replayed with no model after (`reuse=False` turns that off); `confirm=True` stops before any click that can't be taken back and says which `act` call goes ahead |
+| `browse(goal, url?, tab_id?, confirm?, reuse?, values?, secrets?)` | runs a whole task and returns every step, the rows of any list of results, and the page content. A task started from a `url` is learned once and replayed with no model after (`reuse=False` turns that off); `confirm=True` stops before any click that can't be taken back and says which `act` call goes ahead; `values` fills `{{slots}}` in the goal, `secrets` types a login the assistant never sees (below) |
 | `snapshot(tab_id?, url?, screenshot?, format?)` | shows a tab exactly as Jet sees it: the numbered element table (`[3] button "Send request"`), the tab's file fields (`[f1]`) and the visible text, optionally with an image. `format="json"`: the same view as one JSON object, for a program |
 | `act(tab_id, op?, target?, instruction?, text?, modifiers?, screenshot?)` | one step by hand: `op` + `target` from the latest snapshot (`CLICK "3"`, `TYPE_TEXT "1"` with `text`, `SELECT "4:2"`, `SCROLL_DOWN`, `FIND_TEXT` with `text`, `GO_BACK`, `GO_FORWARD`), with no model call; or `instruction` in plain words, one decision. `modifiers=["ControlOrMeta"]` (or `Shift`, `Alt`...) holds keys during a click |
 | `upload(tab_id, files, field?)` | puts files from the upload folder in a file field: in a frame, behind a site's own "Upload" button, or in the file picker a click opened. A second upload replaces the first; `[]` empties the field |
 | `list_tabs()` | the open tabs, also the ones a site opened |
 | `list_skills()`, `forget_skill(goal, url)` | the tasks it has learned; forget one so it is worked out again |
 | `close_tab(tab_id)` | closes a tab |
+
+**Logging in.** The assistant never needs the password. Set it, and the website it belongs to, in the server's `env`:
+
+```json
+"env": { "CLEARCOTE_JET_SECRET_SHOP": "...", "CLEARCOTE_JET_SECRET_SHOP_ORIGIN": "https://shop.example" }
+```
+
+The assistant then calls `browse("Log in as ann@shop.example with password {{SHOP}}", url=..., secrets=["SHOP"])`. Jet types it
+only while the page, and the frame the field is in, are on exactly that website (`https`, or `http` on this machine;
+several with a comma between them); anywhere else the run stops with `reason: wrong_site`. Its value is taken out of every
+reply, every model request and every saved skill. It cannot be taken out of a screenshot, and a page that shows it in
+another form (reversed, one letter at a time) is not recognised.
+
+**For coding assistants** there is a ready-made skill in [`skills/clearcote-jet`](skills/clearcote-jet/SKILL.md): copy that folder
+to `~/.claude/skills/`, or to where your assistant keeps its skills.
 
 When `browse` stops (`blocked`, `needs_input`), the assistant can look with `snapshot`, do a step with `act`, and hand
 back to `browse(goal, tab_id=...)`. A tab the site opens during a call (a link with `target=_blank`, a popup, a
@@ -342,7 +357,9 @@ Put them in `.env` (see `.env.example`) or the environment:
 
 | Variable | Default | What it does |
 |---|---|---|
-| `TYPESAFE_API_KEY` | required | key for the decision model (from console.typesafe.ai) |
+| `TYPESAFE_API_KEY` | required, or the next | key for the decision model (from console.typesafe.ai) |
+| `OPENROUTER_API_KEY` | unset | reaches the same decision model through OpenRouter; used when there is no `TYPESAFE_API_KEY` |
+| `CLEARCOTE_JET_SECRET_<NAME>`, `CLEARCOTE_JET_SECRET_<NAME>_ORIGIN` | unset | MCP server: a secret `browse` may type as `{{NAME}}`, and the website it is typed on |
 | `CLEARCOTE_LICENSE_KEY` | `~/.clearcote/license.key` | your Clearcote licence; without one the open build runs |
 | `TEXT_MODEL_BASE_URL`, `TEXT_MODEL_API_KEY`, `TEXT_MODEL` | unset | optional OpenAI-compatible model that writes typed values; without it Jet types words taken from your goal |
 | `CLEARCOTE_JET_PROFILE` | `~/.clearcote-jet/profile` | browser profile; cookies and consent choices persist |
@@ -365,6 +382,8 @@ Put them in `.env` (see `.env.example`) or the environment:
 | Field | Meaning |
 |---|---|
 | `status` | `done`, `blocked` (nothing on the page, its closed menus and scroll boxes included, can move it forward, or it scrolled 12 times in a row), `needs_input` (the goal lacks a value a field needs, or a template slot has no value), `needs_confirmation` (with `confirm`: the next click can't be taken back), `cancelled` (with `confirm` and an `approve` callback: the click was not approved), `budget` (hit the step cap) or `error` |
+| `reason` | why it stopped, with `blocked` and `budget`: `needs_login`, `bot_check`, `page_error`, `wrong_site` (a secret kept for another website) or `no_way_on`. With `done`: `unsure` when a second look at the page doubted it, so check |
+| `quote` | the line of the final page that answers the goal: `text` (copied from the page, never written by a model), `url` and `probability`. `null` when the goal asks for no information or no line was a clear answer |
 | `trace` | every step: what was done, the text typed, its probability, the runner-up options and how long the decision took (replayed steps are marked `replayed`) |
 | `stale` | steps that were decided again because the page changed before Jet could act |
 | `usage` | decision-model tokens and requests, `estimated_usd`, and any text-model tokens |
@@ -397,6 +416,8 @@ Put them in `.env` (see `.env.example`) or the environment:
    also jump to words from your goal, through the page's own anchor when there is one.
 4. **Answer.** When the goal is met, the page is turned into markdown, and the sections around where the run ended are
    scored against the goal. A list of results on the page is read row by row, from its layout, with no model.
+   Before it says `done` after typing or choosing something, it asks once whether the page has taken that in, so a value
+   typed without pressing Calculate or Save is not taken for the answer.
 5. **Remember.** A finished task is saved as a skill (see below), so the next run of it needs no model.
 
 ## Examples
@@ -421,8 +442,9 @@ Put them in `.env` (see `.env.example`) or the environment:
 - Links inside closed menus, and controls scrolled away inside a scroll box, are offered only once a run is stuck on
   a page, and one level deep: a submenu inside a menu is not opened, nor a box scrolled away inside another box.
 - `done` is the model's judgement. Check what matters.
-- `confirm` knows a click that can't be taken back by the words on it, in 18 languages. A button that says
-  only "Proceed", or uses a word that is not on the list, is clicked without asking.
+- `confirm` knows a click that can't be taken back by the words on it, in 18 languages, and asks the decision model about a
+  button whose name does not say what it does ("Proceed"). The model goes by what the page says: a page that does not tell what
+  the button does can still get past it.
 - Week and colour fields are not filled. A date with only numbers that reads two ways (03/04/2027) is read in the order
   of the browser's language: month first in US English, day first elsewhere.
 - Comparing items across a list ("the cheapest") is unreliable when the list does not fit on one screen.
@@ -443,6 +465,7 @@ python tests/e2e/check_mcp_tools.py        # snapshot and act on a local form (o
 python tests/e2e/check_mcp_stdio.py        # the MCP server over stdio, as an assistant runs it
 python tests/e2e/check_mcp_hardening.py    # annotations, refused local urls, time limits, big screenshots to a file
 python tests/e2e/check_skills.py           # learn, replay, repair, lists, the request shortcut, confirm and find
+python tests/e2e/check_secret_login.py     # a login with a secret kept for one website, and a "Proceed" that buys (live: needs a key)
 python tests/e2e/check_worker.py           # the worker as a process: a template learned, replayed with other values, approve and cancel
 ```
 

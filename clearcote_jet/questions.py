@@ -85,6 +85,10 @@ names no such place."""
 PLACEHOLDERS = ("A word in double braces in the goal, such as {{password}}, stands for a value kept from you. "
                 "To enter that value, give the placeholder exactly as written, braces included.")
 
+# Said with the page where DONE looked too early (agent.py, model.unfinished).
+UNSENT = ("Something typed or chosen here has probably not been taken in yet: if a Submit, Search, Calculate, Apply or Save button "
+          "was not pressed after it, CLICK that one. Never press again what was already pressed after it. DONE if nothing is left.")
+
 MAX_STEPS = 60
 # Scrolling this many times in a row ends the run as blocked: a goal reached by scrolling is reached long before, and
 # without a stop a long document can use every remaining step (each one a full decision request).

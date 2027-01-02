@@ -12,11 +12,10 @@ model at all. The model is the cost of the first read, not of every read.
 """
 
 import json
-import os
 import re
 import time
 
-from .model import DECIDE_URL, decide_key, post_json, validate_choice
+from .model import decide_key, decide_model, decide_url, post_json, validate_choice
 
 # A money field is not asking for "4 reviews". A boolean is not asking for a paragraph. Filtering by
 # the type the customer already told us costs nothing and takes the candidate list from everything on
@@ -122,9 +121,9 @@ async def pick_selectors(page_state, fields, candidates, note=None):
     if not questions:
         return {}, {}
 
-    body = {"model": os.environ.get("TYPESAFE_MODEL", "jev-latest"), "state": page_state, "questions": questions}
+    body = {"model": decide_model(), "state": page_state, "questions": questions}
     started = time.perf_counter()
-    result = await post_json(DECIDE_URL, decide_key(), body)
+    result = await post_json(decide_url(), decide_key(), body)
 
     chosen = {}
     for field in fields:
