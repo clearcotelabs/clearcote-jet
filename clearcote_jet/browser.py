@@ -469,7 +469,6 @@ class Session:
                 node = stack.pop()
                 stack.extend(node.get("childFrames", []))
                 found[node["frame"]["id"]] = {"session": session, "parent": node["frame"].get("parentId"),
-                                              "url": node["frame"].get("url"),
                                               "local_root": local_root}
         frames = {}
         for fid, info in found.items():
@@ -550,8 +549,7 @@ class Session:
             points = [((left + right) / 2, (top + bottom) / 2)] + [
                 (box[0] + b["x"] + b["width"] / 2, box[1] + b["y"] + b["height"] / 2) if b else (-1, -1) for b in boxes]
             hits = await self._reachable(page, fid, points, box)
-            where = (page._ca_frames.get(fid) or {}).get("url")  # whose frame: a check that the visitor is a person is known by it
-            reach = [dict(a, frame=fid, frame_url=where) for a, b, hit in zip(items, boxes, hits[1:]) if b and hit]
+            reach = [dict(a, frame=fid) for a, b, hit in zip(items, boxes, hits[1:]) if b and hit]
             if not hits[0] and not reach:  # covered where it shows
                 continue
             controls += reach

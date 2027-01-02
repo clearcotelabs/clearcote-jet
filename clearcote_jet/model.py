@@ -389,7 +389,6 @@ async def field_text_from_goal(context):
 
 
 MADE_UP_MIN = 0.7
-HUMAN_CHECK_MIN = 0.8
 
 
 async def asks_made_up(goal):
@@ -415,15 +414,6 @@ async def made_up_kind(context, kinds):
     answer = validate_choice(result["answers"].get("value", {}), criteria)
     kind = answer["choice"] if answer["choice"] in kinds and answer["probabilities"][answer["choice"]] >= 0.5 else None
     return kind, result.get("usage", {}), round((time.perf_counter() - started) * 1000)
-
-
-async def is_human_check(action, page):
-    """Whether the control about to be clicked is a check that the visitor is a person: (bool, usage, milliseconds).
-    Asked for a tick box whose name the word list does not know (any language)."""
-    p, used, took = await yes_no({"control": {k: action.get(k) for k in ("label", "role")}, "page": _shown(page, 2000)}, human=(
-        "Is `control` a check that the visitor is a person and not a robot (a CAPTCHA tick box such as \"I'm not a robot\" "
-        "or \"Verify you are human\")? Not a box to accept terms, subscribe or remember a choice."))
-    return p["human"] >= HUMAN_CHECK_MIN, used, took
 
 
 async def field_text(context):

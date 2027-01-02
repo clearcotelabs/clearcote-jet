@@ -2,7 +2,6 @@
 
 import re
 from difflib import SequenceMatcher
-from urllib.parse import urlsplit
 
 # Clicks that cannot be taken back: sending, buying, booking, deleting, signing up, ending something. With `confirm`, the
 # loop stops before one of these and asks. Search, filter and navigation buttons are not on the list. A word that is
@@ -138,25 +137,6 @@ LOOKS = re.compile(
 # Links that do something when followed: the few names for it that sites use on a plain link.
 LINK_ACTS = re.compile(r"^\W*(log ?out|sign ?out|log ?off|add to|remove|pause|resume|like|follow|unfollow|(?:up|down)?vote|buy|pay|"
                        r"order now|unsubscribe|subscribe|leave|quit|uitloggen|abmelden|déconnexion|cerrar sesión)\b", re.I)
-
-
-# A check that the visitor is a person: by the words on it, or by whose frame it sits in.
-HUMAN_CHECK = re.compile(
-    r"(?:not|n[o']t|no soy|geen|kein|pas|non sono|n[aã]o sou|inte|ikke|nie jestem)\s+(?:an?\s+|een\s+|un\s+|um\s+|en\s+)?"
-    r"(?:robot|rob[oô]|roboter|robotem)\b|\b(?:verify|confirm|prove)\s+(?:that\s+)?you(?:'re| are)\s+(?:a\s+)?human|"
-    r"\bi(?:'m| am)\s+(?:a\s+)?human\b|captcha\b", re.I)
-CHECK_HOSTS = re.compile(r"(?:^|\.)(?:recaptcha\.net|hcaptcha\.com|challenges\.cloudflare\.com|arkoselabs\.com|funcaptcha\.com|"
-                         r"geetest\.com|captcha-delivery\.com|bottyfier\.com)(?:/|$)|(?:^|\.)google\.com/recaptcha/", re.I)
-
-
-def human_check(action):
-    """A control that checks the visitor is a person ("I'm not a robot"), known by its words or by the frame it is in
-    (`frame_url`, set by the browser layer). Jet does not tick these: that is for a person."""
-    if action.get("kind") != "click":
-        return False
-    url = urlsplit(action.get("frame_url") or "")
-    return bool(HUMAN_CHECK.search(action.get("label") or "")
-                or url.hostname and CHECK_HOSTS.search(url.hostname + url.path))
 
 
 def only_looks(action):
