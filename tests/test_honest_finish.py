@@ -103,6 +103,24 @@ def test_the_model_is_told_whether_the_page_changed(monkeypatch, still, unchange
     assert seen == [unchanged]
 
 
+def test_the_page_is_compared_with_how_it_was_before_the_first_value(monkeypatch):
+    """A tick after a typed value does not start the comparison again: the page changed since the typing."""
+    no_quote(monkeypatch)
+    seen = left(monkeypatch, 0.1)
+    tick = {"id": "e5", "node": 5, "kind": "click", "role": "checkbox", "label": "Express", "value": "", "checked": "false"}
+    script(monkeypatch, decision("TYPE_TEXT", FIELD), decision("CLICK", tick), decision("DONE"))
+    session, texts = Session(), iter(["Total 1", "Total 2"])
+    look, shown = session.observe, {}
+
+    async def observe(page, after=None, menus=False):
+        if after or not shown:
+            shown["text"] = next(texts, "Total 2")
+        return {**await look(page, after, menus), "text": shown["text"]}
+    session.observe = observe
+    go(session)
+    assert seen == [False]
+
+
 def test_a_failed_question_leaves_done_as_it_was(monkeypatch):
     no_quote(monkeypatch)
 

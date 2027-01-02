@@ -1056,7 +1056,7 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                 # a {{slot}} the model chose is typed as its value; the trace keeps the token
                 if action["kind"] == "click":
                     await note_links()
-                if action["kind"] in ("fill", "select") and not something_entered(history) or action.get("checked") is not None:
+                if (action["kind"] in ("fill", "select") or action.get("checked") is not None) and not something_entered(history):
                     before_entry = state["text"]
                 keys_to_press, where = await typed_where(session, page, action, fill, text) if fill else (text, {})
                 await session.act(page, state, action, keys_to_press, **where)
