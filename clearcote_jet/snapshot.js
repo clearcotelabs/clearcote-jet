@@ -16,8 +16,16 @@
   const deepAll=sel=>[document,...shadows].flatMap(r=>[...r.querySelectorAll(sel)]);
   // elementFromPoint stops at a shadow host; descend to the element actually under the point.
   const deepPoint=(x,y)=>{ let t=document.elementFromPoint(x,y);
-    while (t?.shadowRoot) { const i=t.shadowRoot.elementFromPoint(x,y); if (!i || i===t) break; t=i; }
+    while (t?.shadowRoot) { const r=t.shadowRoot, i=r.elementFromPoint(x,y);
+      if (i && i!==t) { t=i; continue; }
+      // The words of <my-button>Plan</my-button> are the host's own, drawn through a slot of the button inside it: the
+      // hit is the host, and what was pressed is the part of its inside that lies there.
+      const under=r.elementsFromPoint(x,y).find(n=>n.getRootNode()===r);
+      if (!under) break; t=under; }
     return t; };
+  // Is `at` inside `e` as the page is drawn: through shadow roots and the slots that place an element in them?
+  const within=(e,at)=>{ for (let n=at; n; n=n.assignedSlot || n.parentElement || n.getRootNode().host) if (n===e) return true;
+    return false; };
   const byId=(e,id)=>e.getRootNode().getElementById?.(id) || document.getElementById(id);
   const safe = e => !['file','hidden'].includes(e.type);
   // Password fields can be typed into but are never read: all that leaves this world is whether one holds anything.
@@ -55,7 +63,7 @@
   const face = e => drawnBy(e) || e;
   const lands = (e,at) => {
     if (!at) return false;
-    if (e.contains(at)) return true;
+    if (e.contains(at) || within(e,at)) return true;
     const label=drawnBy(e);
     return !!label && label.contains(at) && !at.closest('a[href],button,select,textarea,input');
   };
@@ -83,6 +91,9 @@
     }
     return '';
   };
+  // What an element shows: its children, those placed in a slot, or the inside of a component that has no words of its own.
+  const drawn = e => e.tagName==='SLOT' ? e.assignedNodes({flatten:true}) : e.shadowRoot && !e.textContent.trim() ?
+    [...e.shadowRoot.childNodes].filter(n=>!['STYLE','SCRIPT','LINK'].includes(n.tagName)) : [...e.childNodes];
   const name = (e,seen=new Set()) => {
     if (!e || seen.has(e)) return '';
     seen.add(e);
@@ -92,7 +103,7 @@
       ownLabels(e).map(l=>name(l,seen)).filter(Boolean).join(' ') || nearbyLabel(e) ||
       // Only an <input> button shows its value. A <button value="42">Delete</button> shows "Delete".
       (e.tagName==='INPUT' && ['button','submit','reset'].includes(e.type) ? e.value : '') || e.getAttribute('alt') ||
-      (e.tagName==='INPUT' ? '' : [...e.childNodes].map(n=>n.nodeType===3 ? n.textContent :
+      (e.tagName==='INPUT' ? '' : drawn(e).map(n=>n.nodeType===3 ? n.textContent :
         n.nodeType===1 && n.getAttribute('aria-hidden')!=='true' ? name(n,seen) : '').join(' ').trim()) ||
       e.getAttribute('title') || e.getAttribute('placeholder') || '';
   };
@@ -274,7 +285,7 @@
       const r=e.getBoundingClientRect(), x=r.x+r.width/2, y=r.y+r.height/2;
       if (!r.width || !r.height) return false;
       if (x<0 || y<0 || x>=innerWidth || y>=innerHeight) return true; // laid out further away: scrolling reaches it
-      return e.contains(deepPoint(x,y)); // clipped by a collapsed panel, or under something
+      return within(e,deepPoint(x,y)); // clipped by a collapsed panel, or under something
     };
     const usable=t=>!!t && visible(t) && !t.matches(':disabled') && !t.closest('[aria-disabled="true"]');
     const pairs=[]; // [trigger, the part of the page it opens]
@@ -353,7 +364,7 @@
       if (e.closest(selector) || e.querySelector(selector) || e.closest('label')) continue;
       const r=e.getBoundingClientRect(), x=r.x+r.width/2, y=r.y+r.height/2;
       if (r.width<6 || r.height<6 || r.width*r.height>innerWidth*innerHeight/2 || x<0 || x>=innerWidth) continue;
-      if (y>=0 && y<innerHeight && !e.contains(deepPoint(x,y))) continue;
+      if (y>=0 && y<innerHeight && !within(e,deepPoint(x,y))) continue;
       const label=(e.getAttribute('aria-label')||e.innerText||e.getAttribute('alt')||'').replace(/\s+/g,' ').trim();
       if (!label || label.length>160) continue;
       clickable.add(e);
@@ -540,7 +551,7 @@
     if (!rname || r.width<=0 || r.height<=0) continue;
     if (rname==='gridcell' && e.querySelector('button,[role="button"]')) continue;
     if (['option','menuitem','menuitemradio'].includes(rname) && (x<0 || y<0 || x>=innerWidth || y>=innerHeight ||
-        !e.contains(deepPoint(x,y)))) {
+        !within(e,deepPoint(x,y)))) {
       const panel=boxed(e);
       if (panel) {
         picked.push({e,rname,panel,label:(name(e)||rname).replace(/\s+/g,' ').slice(0,200)});
@@ -578,7 +589,7 @@
     if (e.parentElement && getComputedStyle(e.parentElement).cursor==='pointer' &&
         e.parentElement.matches('[title],[aria-label],[onclick],[data-action],[data-toggle]')) continue;
     const r=e.getBoundingClientRect(), x=r.x+r.width/2, y=r.y+r.height/2;
-    if (r.width<6 || r.height<6 || x<0 || y<0 || x>=innerWidth || y>=innerHeight || !e.contains(deepPoint(x,y))) continue;
+    if (r.width<6 || r.height<6 || x<0 || y<0 || x>=innerWidth || y>=innerHeight || !within(e,deepPoint(x,y))) continue;
     const label=(e.getAttribute('aria-label')||e.getAttribute('title')||name(e)||'').replace(/\s+/g,' ').trim().slice(0,200);
     if (!label) continue;
     clickable.add(e);
@@ -613,7 +624,7 @@
     const r=e.getBoundingClientRect(), x=r.x+r.width/2, y=r.y+r.height/2;
     if (r.width<6 || r.height<6) continue;
     const panel=boxed(e);
-    if (!panel && (x<0 || y<0 || x>=innerWidth || y>=innerHeight || !e.contains(deepPoint(x,y)))) continue;
+    if (!panel && (x<0 || y<0 || x>=innerWidth || y>=innerHeight || !within(e,deepPoint(x,y)))) continue;
     const text=(e.getAttribute('aria-label')||e.getAttribute('title')||(e.innerText||'')).replace(/\s+/g,' ').trim();
     if (!text || text.length>60) continue;
     const before=focusable ? nearbyLabel(e,true) : '';
@@ -720,7 +731,7 @@
       // On screen, and the thing a click would actually land on at its middle (not covered, not clipped away).
       const cx=r.x+r.width/2, cy=r.y+r.height/2;
       if (cx<0 || cy<0 || cx>=innerWidth || cy>=innerHeight) return null;
-      if (!e.contains(deepPoint(cx,cy))) return null;
+      if (!within(e,deepPoint(cx,cy))) return null;
       const text=(e.innerText||'').replace(/\s+/g,' ').trim();
       if (!text || text.length>80) return null;
       // Something already clickable inside it is already offered: that control is the way in, not this row.
@@ -806,6 +817,7 @@
   if (height>innerHeight*4) actions.push({id:'find_text',kind:'find',
     label:'Jump to words from the goal on this long page (a section, heading or item further away)'});
   actions.push({id:'wait',kind:'wait',label:'Wait for the page to update'});
-  return {url:location.href,title:document.title,ready:document.readyState,text,scroll:{y:scrollY,height,vh:innerHeight},
+  return {url:location.href,title:document.title,ready:document.readyState,
+    parsed:(performance.getEntriesByType('navigation')[0]?.domContentLoadedEventEnd||0)>0,text,scroll:{y:scrollY,height,vh:innerHeight},
     actions,marker:JSON.stringify(marker),page_key:JSON.stringify(page_key),guards,omitted_actions,...(rest.length ? {rest} : {})};
 })()

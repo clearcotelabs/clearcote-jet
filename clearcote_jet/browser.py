@@ -39,6 +39,22 @@ log = logging.getLogger("clearcote-jet")
 
 # WAIT: how long the page gets to change (a result loading, a control turning on) before the model looks again.
 WAIT_SECONDS = 8
+# A control that only says that something is on its way: the rows a list of suggestions shows before it has any.
+LOADING = re.compile(r"(loading|laden)\W*(#?\d+)?\W*", re.I)
+STILL_LOOKS = 4  # a page still loading something counts as settled when this many looks in a row found no change
+# What was typed in the focused field, where the suggestion selected under it does not have all of its words; else null.
+OTHER_SUGGESTION_JS = r"""() => {
+  const e = document.activeElement;
+  if (!e || !['INPUT', 'TEXTAREA'].includes(e.tagName) || e.type === 'password' || !e.value.trim()) return null;
+  const words = s => (s || '').toLowerCase().normalize('NFKD').match(/[\p{L}\p{N}]+/gu) || [];
+  const picked = [...document.querySelectorAll('[role="option"][aria-selected="true"]')].filter(o => {
+    const r = o.getBoundingClientRect();
+    return r.width && r.height && !o.closest('select');
+  });
+  if (picked.length !== 1) return null;
+  const has = words(picked[0].innerText).join(' ');
+  return words(e.value).every(w => has.includes(w)) ? null : e.value;
+}"""
 
 def watch_dialogs(page):
     """Keep the page's alert, confirm and prompt dialogs open for the run to answer, instead of having them dismissed
@@ -571,6 +587,7 @@ class Session:
         elif after and after["kind"] != "wait":
             await asyncio.sleep(0.05)
         state = previous = None
+        still = 0  # looks in a row that found the same page
         for attempt in range(100):  # up to ~10 s while a navigation settles
             self.check_open(page)  # a closed browser/tab fails at once instead of spinning here
             state = await self._snapshot(page) or state
@@ -579,7 +596,14 @@ class Session:
             # A blank document (no text, no elements) is a page still booting, not a settled one.
             blank = state and not state["text"] and not any("node" in a for a in state["actions"])
             quiet = previous is not None and state and not blank and state["marker"] == previous["marker"]
-            if state and ((state["ready"] == "complete" and quiet) or attempt >= 30):
+            # After typing, rows that say "Loading" are not the list yet (2027-01-02, hostelworld.com: no city was picked).
+            if quiet and after and after["kind"] == "fill" and any(
+                    LOADING.fullmatch(a.get("label") or "") for a in state["actions"]):
+                quiet = False
+            still = still + 1 if quiet else 0
+            # An advert or a picture can keep "complete" away for seconds after the page itself is there and still.
+            if state and ((state["ready"] == "complete" and quiet) or state.get("parsed") and still >= STILL_LOOKS
+                          or attempt >= 30):
                 return state
             previous = state
             await asyncio.sleep(0.1)
@@ -660,6 +684,8 @@ class Session:
     async def _act(self, page, state, action, text=None):
         kind = action["kind"]
         if kind == "key":
+            if action["key"] == "Enter":
+                await self._leave_suggestion(page)
             await page.keyboard.press(action["key"])
             return
         if kind == "wait":
@@ -721,6 +747,24 @@ class Session:
             if self.humanize:
                 await asyncio.sleep(random.uniform(0.05, 0.15))
             await page.keyboard.type(text)  # humanized per-key typing when humanize is on
+
+    async def _leave_suggestion(self, page):
+        """Before Enter: some search boxes select their first suggestion by themselves, and Enter then searches for that
+        one (2027-01-02, bbcgoodfood.com: "vegetarian" for "vegetarian lasagne"). Where the selected one lacks a word
+        that was typed, Escape closes the list; a field that Escape empties is typed again. One that has every word
+        ("Ghent, East-Flanders" for "Ghent") is a good pick and stays."""
+        try:
+            typed = await page.evaluate(OTHER_SUGGESTION_JS)
+            if not typed:
+                return
+            await page.keyboard.press("Escape")
+            await asyncio.sleep(0.2)
+            left = await page.evaluate("document.activeElement?.value ?? null")
+            if left == "":
+                await page.keyboard.type(typed)
+        except PlaywrightError:
+            if self.is_gone(page):
+                raise
 
     async def _set_range(self, page, node, text, frame=None, label=None):
         """Set a slider the way a person does with the keyboard: click it, Home, then arrow right step by step."""
@@ -1127,6 +1171,21 @@ class Session:
         self.check_open(page)
         await page.goto(url, wait_until="domcontentloaded")
 
+    async def links(self, page):
+        """Every link of the page by name and address, menus and what is off screen included: [{label, url}]."""
+        self.check_open(page)
+        return await page.evaluate("""() => {
+          const out = [], seen = new Set();
+          for (const a of document.querySelectorAll('a[href]')) {
+            const label = (a.getAttribute('aria-label') || a.textContent || '').replace(/\\s+/g, ' ').trim();
+            if (!label || label.length > 120 || !/^https?:$/.test(a.protocol) || a.hasAttribute('download')) continue;
+            const key = label + '|' + a.href;
+            if (!seen.has(key)) { seen.add(key); out.push({label, url: a.href}); }
+            if (out.length >= 1500) break;
+          }
+          return out;
+        }""")
+
     async def run_js(self, page, code):
         """A step's own JavaScript, run as the page's scripts run (not in the isolated world): statements, awaited."""
         self.check_open(page)
@@ -1192,7 +1251,8 @@ class Session:
         return base64.b64decode(shot["data"])
 
     async def settled_markdown(self, page, quiet=1.0, cap=4.0, every=0.25):
-        """Page markdown once it stopped changing for `quiet` seconds (cap `cap`).
+        """Page markdown once it stopped changing for `quiet` seconds (cap `cap`). A number that runs (a clock, a
+        countdown) is no change.
 
         Pages that fill in progressively (search results that stream in, lists that load in batches) can look
         finished before their content arrives, and reading them then returns the frame without the results.
@@ -1204,8 +1264,9 @@ class Session:
             await asyncio.sleep(every)
             self.check_open(page)
             latest = await self.markdown(page)
-            if latest != current:
-                current, last_change = latest, loop.time()
+            if re.sub(r"\d+", "0", latest) != re.sub(r"\d+", "0", current):
+                last_change = loop.time()
+            current = latest
         return current
 
 

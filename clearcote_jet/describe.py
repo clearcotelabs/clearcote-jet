@@ -171,6 +171,95 @@ def unsaved(goal, state, history):
     return found[0] if len(found) == 1 else None
 
 
+CALCULATE = re.compile(r"\W*(?:re)?(?:calculate|compute|bereken(?:en)?|berechnen|calculer|calcular|calcola)(?: (?!as\b|for\b)[\w']+){0,3}\W*", re.I)
+
+
+def uncalculated(state, history):
+    """The button that works out the answer, where a value was changed on this page after it was last pressed, or None.
+    Until then the page shows the outcome of the old values (2027-01-02, a mortgage: 5% typed, the amount for 7.483%)."""
+    found = [a for a in state["actions"] if a.get("kind") == "click" and a.get("role") == "button" and CALCULATE.fullmatch(a["label"])
+             and not irreversible(a)]
+    if len(found) != 1:
+        return None
+    for h in reversed(history):
+        if h.get("url", "").split("#")[0] != state["url"].split("#")[0] or h.get("action") == found[0]["label"]:
+            return None
+        if h.get("kind") in ("fill", "select") or h.get("was") is not None or h.get("role") == "radio":
+            return found[0]
+    return None
+
+
+def starts_over(action, state, history):
+    """Typing in a field that was filled in before, on another page, with pages opened since: the whole way again. Nearly
+    always the goal was reached and not noticed (2027-01-02, wikidata.org: the right page at step 14, then from the top)."""
+    if action.get("kind") != "fill" or not history:
+        return False
+    first = next((i for i, h in enumerate(history) if h.get("kind") == "fill" and h.get("action") == action["label"]), None)
+    return first is not None and sum(h.get("kind") == "click" and h.get("led_to", h.get("url")) != h.get("url") for h in history[first + 1:]) >= 2
+
+
+def next_of(text, action, state, history):
+    """The value for a field that got `text` before on this page to no avail: "Japan and Brazil" in a box that takes one
+    name is typed one by one, the first part not typed yet. `text` itself where there is nothing to split."""
+    here = [h.get("text") for h in history if h.get("kind") == "fill" and h.get("action") == action["label"]
+            and h.get("url", "").split("#")[0] == state["url"].split("#")[0]]
+    if text not in here or "{{" in text:
+        return text
+    parts = [p.strip() for p in re.split(r"\s*,\s*(?:and\s+|en\s+|und\s+|et\s+|y\s+)?|\s+(?:and|en|und|et|y|&)\s+", text) if p.strip()]
+    return next((p for p in parts if p not in here), text) if len(parts) > 1 else text
+
+
+SEARCH = re.compile(r"\W*(?:search|go|find|zoek(?:en)?|suchen?|rechercher|buscar|cerca)\W*", re.I)
+
+
+def unsearched(goal, state, history):
+    """The search button, where the last step typed in a field and nothing sent it: a search that was only typed has
+    found nothing, so the goal is not reached yet (2027-01-02, a pet shop: "done" with one of two pets in the cart)."""
+    last = history[-1] if history else None
+    if not last or last.get("kind") != "fill" or re.search(r"\b(?:don'?t|do not|without|niet|zonder|nicht|ohne)\b[^.]{0,30}\b(?:search|send|submit|zoek|such)", goal or "", re.I):
+        return None
+    found = [a for a in state["actions"] if a.get("kind") == "click" and a.get("role") == "button" and SEARCH.fullmatch(a["label"])]
+    return found[0] if len(found) == 1 else None
+
+
+def typed_in_vain(history):
+    """The last step typed what it had typed in that field on that page before. Once more will not help either
+    (2027-01-02, a calculator site: the same search twelve times). A list that each Enter adds to gets one more try, and
+    a click in between is a reason to type it again: it closed the list of cities before one was picked."""
+    last = history[-1] if history else {}
+    if last.get("kind") != "fill":
+        return False
+    since = max((i for i, h in enumerate(history) if h.get("kind") in ("click", "select", "back")), default=-1)
+    return sum(all(h.get(k) == last.get(k) for k in ("kind", "action", "text", "url")) for h in history[since + 1:]) >= (
+        3 if last.get("adds") else 2)
+
+
+def without_unit(text, action, state):
+    """"180 cm" for a field with its own "cm" printed after its name is typed as 180: such a field takes a number, and
+    shows no outcome for anything else (2027-01-02, a BMI calculator)."""
+    number = re.fullmatch(r"([\d.,]+)\s*([^\W\d_]{1,4}|[%€$£])", (text or "").strip())
+    lines = [line.strip() for line in (state.get("text") or "").split("\n")]
+    if not number or action["label"].strip() not in lines:
+        return text
+    at = lines.index(action["label"].strip())
+    return number[1] if number[2] in lines[at + 1:at + 3] else text
+
+
+def unlisted(state, history):
+    """(field, word) to type again where a list filtered by a plural shows nothing like it ("euros" on a currency list
+    that has "Euro"), or None."""
+    last = history[-1] if history else None
+    typed = (last.get("text") or "").strip() if last else ""
+    if not last or last.get("kind") != "fill" or not re.search(r"[^\W\d_]{3}s$", typed) or typed.lower().endswith("ss") or "{{" in typed:
+        return None
+    offered = [a["label"].casefold() for a in state["actions"] if a.get("kind") == "click" and (
+        a.get("role") == "option" or a["label"].startswith(last["action"] + " › "))]
+    field = next((a for a in state["actions"] if a.get("kind") == "fill" and a["label"] == last["action"]), None)
+    if not offered or not field or any(typed.casefold() in o for o in offered):
+        return None
+    return field, typed[:-1]
+
+
 def _same_word(a, b):
     return a == b or a.rstrip("s").rstrip("'’") == b.rstrip("s").rstrip("'’")
 
@@ -234,6 +323,27 @@ def turns_page(action):
     """A link to another page of the same list: a page number, Next, an arrow. Not "Next steps" or "Last Christmas"."""
     label = " ".join((action.get("label") or "").split())
     return label.startswith("Pages › ") or bool(TURNS_PAGE.fullmatch(label.split(" › ")[-1]))
+
+
+GENERAL = set("""open opens show find look page pages about with that this from where what which have into their there the and
+ for van het een met over naar open documentation docs reference guide manual website site section information list view
+ read more learn goal chapter article""".split())
+
+
+def _stems(text):
+    words = re.findall(r"[^\W_]{3,}", re.sub(r"(?<=[a-z])(?=[A-Z])", " ", text).lower()) + re.findall(r"[^\W_]{3,}", text.lower())
+    return {re.sub(r"(?:ies|es|s|y|e)$", "", w) if len(w) > 4 else w for w in words if w not in GENERAL}
+
+
+def named_alike(goal, links, limit=6):
+    """The links whose names share the goal's own words, closest first: each word shared counts, each other word takes off
+    a little ("Generics" before "More on Functions: Generic Functions")."""
+    wanted, rated = _stems(goal), []
+    for link in links:
+        words = _stems(link["label"])
+        if shared := len(words & wanted):
+            rated.append((shared - 0.25 * len(words - wanted), link))
+    return [link for _, link in sorted(rated, key=lambda r: -r[0])[:limit]]
 
 
 SEARCHLIKE = re.compile(r"\b(search|find|query|look ?up|filter|zoek\w*|such(?:e|en)|buscar|recherch\w*)\b", re.I)
