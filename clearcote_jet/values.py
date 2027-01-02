@@ -1,6 +1,6 @@
-"""Values a goal asks Jet to make up itself ("register with random but unique credentials").
+"""Values a goal asks Jet to make up itself ("fill this in with random, unique values").
 
-Made here, in code: a model asked for "a random name" says John Doe, johndoe@example.com every time (2027-01-02), which
+Made here, in code: a model asked for "a random name" gives the same placeholder every time (2027-01-02), which
 is neither random nor unique. One person per run, so the name, the username and the address belong together and a field
 that asks for the password again gets the same one. Phone numbers, addresses and the like are not made up: a made-up one
 can be a real person's.
@@ -19,7 +19,7 @@ LAST = ("Verhoeven", "Lindqvist", "Marchetti", "Brandt", "Kowalczyk", "Jansen", 
 KINDS = {
     "email": "An email address (also one asked for again, to confirm it).",
     "password": "A password to choose (also one asked for again, to confirm it).",
-    "username": "A username, login name, handle or nickname.",
+    "username": "A username, user name, handle or nickname.",
     "first_name": "A first or given name only.",
     "last_name": "A last or family name only.",
     "full_name": "A person's whole name, or simply their name.",
@@ -43,8 +43,8 @@ def _password():
 
 
 class MadeUp:
-    """The made-up person of one run. `values` holds what was used, for the result: an account nobody can sign in to
-    again is of no use."""
+    """The made-up person of one run. `values` holds what was used, for the result: the caller needs them
+    afterwards."""
 
     def __init__(self):
         self.values = {}

@@ -17,7 +17,7 @@ def test_one_person_per_run_and_another_the_next():
     assert set(a.values) <= set(KINDS)
 
 
-def test_a_password_a_sign_up_form_takes():
+def test_a_password_has_every_kind_of_character():
     for _ in range(50):
         p = MadeUp().value("password")
         assert len(p) == 16 and all(re.search(c, p) for c in ("[a-z]", "[A-Z]", "[0-9]", "[^a-zA-Z0-9]"))
@@ -43,9 +43,9 @@ def test_a_goal_that_asks_for_random_values_gets_one_and_reports_it(monkeypatch)
     calls = script(monkeypatch, decision("TYPE_TEXT", FIELD), decision("DONE"))
     made_up(monkeypatch, True, "email")
     session = Session()
-    result = asyncio.run(agent.run(session, "Register with random but unique credentials", page=Page()))
+    result = asyncio.run(agent.run(session, "Fill in the form with random, unique values", page=Page()))
     typed = session.acts[0][1]
-    assert typed.endswith("@example.com") and typed != "johndoe@example.com"
+    assert typed.endswith("@example.com") and "." in typed.split("@")[0]
     assert result["made_up"] == {"email": typed} and calls["value"] == 0  # no model was asked for the value
 
 
@@ -53,7 +53,7 @@ def test_a_field_the_goal_gives_itself_keeps_its_value(monkeypatch):
     calls = script(monkeypatch, decision("TYPE_TEXT", FIELD), decision("DONE"))
     made_up(monkeypatch, True, None)
     session = Session()
-    result = asyncio.run(agent.run(session, "Register as A-4417 with a random password", page=Page()))
+    result = asyncio.run(agent.run(session, "Fill in A-4417 and a random password", page=Page()))
     assert session.acts == [("fill", "A-4417")] and "made_up" not in result and calls["value"] == 1
 
 

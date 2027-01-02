@@ -1106,8 +1106,8 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                         kind = None
                         if (action["kind"] == "fill" and not action.get("date") and not SLOT.search(goal or "")  # {{slots}}: the values are given
                                 and not searchlike({**action, "action": action["label"]})):
-                            # "Random but unique credentials": made in code, once per run (values.py). A model asked for
-                            # them types John Doe, johndoe@example.com (2027-01-02).
+                            # "Random, unique values": made in code, once per run (values.py). A model asked for
+                            # them types the same placeholder every time (2027-01-02).
                             try:
                                 if invent is None:
                                     invent, used, took = await asks_made_up(goal)
@@ -1366,7 +1366,7 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
         "block_scores": [round(scores[i], 3) for i in sorted(keep)] if scores else [],  # empty: not ranked
         "items": items,
         **({"second_look": look_said} if look_said else {}),
-        **({"made_up": dict(made.values)} if made.values else {}),  # what was typed for "random" values: needed to sign in again
+        **({"made_up": dict(made.values)} if made.values else {}),  # what was typed for "random" values, so the caller has them
         **({"pending": pending} if pending else {}),
         **({"learned": learned} if learned else {}),
     }

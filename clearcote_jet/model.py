@@ -393,7 +393,7 @@ GIVEN_MAX = 0.3  # a field the goal may give the value for itself is never made 
 
 
 async def asks_made_up(goal):
-    """Whether `goal` asks for values to be made up ("random but unique credentials"): (bool, usage, milliseconds)."""
+    """Whether `goal` asks for values to be made up ("random, unique values"): (bool, usage, milliseconds)."""
     p, used, took = await yes_no({"goal": goal}, made_up=(
         "Does `goal` ask you to make up values yourself for what is filled in (random, unique, made-up, fake, test, dummy "
         "or \"any\" details, in any language), instead of giving each value? A search for something is not that."))
