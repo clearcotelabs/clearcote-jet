@@ -39,6 +39,8 @@ log = logging.getLogger("clearcote-jet")
 
 # WAIT: how long the page gets to change (a result loading, a control turning on) before the model looks again.
 WAIT_SECONDS = 8
+# A control that only says that something is on its way: the rows a list of suggestions shows before it has any.
+LOADING = re.compile(r"(loading|laden)\W*(#?\d+)?\W*", re.I)
 STILL_LOOKS = 4  # a page still loading something counts as settled when this many looks in a row found no change
 # What was typed in the focused field, where the suggestion selected under it does not have all of its words; else null.
 OTHER_SUGGESTION_JS = r"""() => {
@@ -594,6 +596,10 @@ class Session:
             # A blank document (no text, no elements) is a page still booting, not a settled one.
             blank = state and not state["text"] and not any("node" in a for a in state["actions"])
             quiet = previous is not None and state and not blank and state["marker"] == previous["marker"]
+            # After typing, rows that say "Loading" are not the list yet (2027-01-02, hostelworld.com: no city was picked).
+            if quiet and after and after["kind"] == "fill" and any(
+                    LOADING.fullmatch(a.get("label") or "") for a in state["actions"]):
+                quiet = False
             still = still + 1 if quiet else 0
             # An advert or a picture can keep "complete" away for seconds after the page itself is there and still.
             if state and ((state["ready"] == "complete" and quiet) or state.get("parsed") and still >= STILL_LOOKS

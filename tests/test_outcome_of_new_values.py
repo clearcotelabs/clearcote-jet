@@ -81,3 +81,10 @@ def test_the_same_words_in_the_same_field_again():
     assert not typed_in_vain([dog, dog, step("Open", "click")]) and not typed_in_vain([{**dog, "adds": True}] * 2)
     assert typed_in_vain([{**dog, "adds": True}] * 3)
     assert not typed_in_vain([dog, step("Dates", "click"), dog])
+
+
+def test_a_row_that_only_says_loading_is_no_suggestion():
+    from clearcote_jet.browser import LOADING
+
+    assert all(LOADING.fullmatch(t) for t in ("Loading #1", "Loading...", "loading", "Laden…"))
+    assert not any(LOADING.fullmatch(t) for t in ("Loading dock", "Lisbon Portugal", "Downloading 3", ""))
