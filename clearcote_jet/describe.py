@@ -171,6 +171,39 @@ def unsaved(goal, state, history):
     return found[0] if len(found) == 1 else None
 
 
+CALCULATE = re.compile(r"\W*(?:re)?(?:calculate|compute|bereken(?:en)?|berechnen|calculer|calcular|calcola)(?: (?!as\b|for\b)[\w']+){0,3}\W*", re.I)
+
+
+def uncalculated(state, history):
+    """The button that works out the answer, where a value was changed on this page after it was last pressed, or None.
+    Until then the page shows the outcome of the old values (2027-01-02, a mortgage: 5% typed, the amount for 7.483%)."""
+    found = [a for a in state["actions"] if a.get("kind") == "click" and a.get("role") == "button" and CALCULATE.fullmatch(a["label"])
+             and not irreversible(a)]
+    if len(found) != 1:
+        return None
+    for h in reversed(history):
+        if h.get("url", "").split("#")[0] != state["url"].split("#")[0] or h.get("action") == found[0]["label"]:
+            return None
+        if h.get("kind") in ("fill", "select") or h.get("was") is not None or h.get("role") == "radio":
+            return found[0]
+    return None
+
+
+def unlisted(state, history):
+    """(field, word) to type again where a list filtered by a plural shows nothing like it ("euros" on a currency list
+    that has "Euro"), or None."""
+    last = history[-1] if history else None
+    typed = (last.get("text") or "").strip() if last else ""
+    if not last or last.get("kind") != "fill" or not re.search(r"[^\W\d_]{3}s$", typed) or typed.lower().endswith("ss") or "{{" in typed:
+        return None
+    offered = [a["label"].casefold() for a in state["actions"] if a.get("kind") == "click" and (
+        a.get("role") == "option" or a["label"].startswith(last["action"] + " › "))]
+    field = next((a for a in state["actions"] if a.get("kind") == "fill" and a["label"] == last["action"]), None)
+    if not offered or not field or any(typed.casefold() in o for o in offered):
+        return None
+    return field, typed[:-1]
+
+
 def _same_word(a, b):
     return a == b or a.rstrip("s").rstrip("'’") == b.rstrip("s").rstrip("'’")
 

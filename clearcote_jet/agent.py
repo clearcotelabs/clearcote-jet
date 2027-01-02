@@ -10,7 +10,8 @@ from playwright.async_api import Error as PlaywrightError
 
 from .browser import BrowserClosed, StalePage
 from .describe import (Quote, Said, as_number, best_list, end_lines, irreversible, lookalike, named_alike, needs_asking, only_looks,
-                       pending_step, plain, same_control, searchlike, target_info, turns_page, unsaved, why_asked)
+                       pending_step, plain, same_control, searchlike, target_info, turns_page, uncalculated,
+                       unlisted, unsaved, why_asked)
 from .model import (MAX_RANKED_BLOCKS, MET_MIN, NeedsInput, add_usage, answered, choose, estimate_usd, field_context, field_text, goal_met,
                     page_view, rank_blocks, resolve, resolve_redirects, screen_anchor, split_chunks, weigh)
 from .questions import MAX_SCROLL_STREAK, MAX_STEPS, MENU_SCROLL_STREAK
@@ -458,6 +459,7 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
     seen, returned = {}, set()  # page -> (title, value) of what was opened to compare; pages gone back to for it
     passed, weighed, weighs, settled = {}, set(), 0, None  # links named like the goal; pages weighed; the first page it would end on
     passed_by, gone_back = {}, set()  # page -> how far down an open question was; pages where the run went back to it
+    singular = set()  # (page, word) typed again without its plural s
     scrolled_on = set()  # page states where scrolling stayed on offer, though a question was open
     unreachable = set()  # (page, label) of controls that could not be pressed, time after time
     forks, went_back, forced = [], 0, None  # links passed over; times gone back for one; the one to take now
@@ -663,6 +665,12 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                         "confidence": None, "alternatives": [], "clicks": [], "usage": {}, "latency_ms": 0}
                 else:
                     decision = None
+                if (other := unlisted(state, history)) and (here, other[1]) not in singular:
+                    singular.add((here, other[1]))
+                    pending_text = ({k: v for k, v in field_context(goal, other[0], state, history).items() if k != "page"}, other[1],
+                                    {"latency_ms": 0, "usage": {}, "billed": True})
+                    decision = {"action": other[0], "operation": "TYPE_TEXT", "probability": 1.0, "confidence": None, "alternatives": [],
+                                "clicks": [], "usage": {}, "latency_ms": 0}
                 decision = decision or await choose(view, anchored(goal, start_url, state["url"]), history)
                 if asks and (decision["operation"] != "CLICK" or decision["action"].get("role") != "radio"):
                     scrolled_on.add(state["marker"])  # the question is not what the goal needs now: everything is offered again
@@ -679,7 +687,7 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                     "kind") == "click" and a["label"].strip().casefold() == goal.strip(" .!?").casefold()]) and only_looks(one[0]):
                 action, operation = one[0], "CLICK"  # the goal is only the name of a link here ("ann visser"): open it
                 decision = {**decision, "action": action, "operation": operation}
-            if operation in ("DONE", "BLOCKED") and (save := unsaved(goal, state, history)):
+            if operation in ("DONE", "BLOCKED") and (save := unsaved(goal, state, history) or uncalculated(state, history)):
                 action, operation = save, "CLICK"
                 decision = {**decision, "action": action, "operation": operation}
             if operation == "CLICK" and guesses(action, decision.get("clicks") or []):
