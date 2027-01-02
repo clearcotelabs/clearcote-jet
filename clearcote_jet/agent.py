@@ -95,6 +95,23 @@ def enough(history, state):
     return 0.6 if sure and all(h["kind"] in ("scroll", "find", "wait", "back") or h.get("looked") for h in history) else MET_MIN
 
 
+def open_question(goal, state):
+    """A question on screen that the goal has an answer for and that is still open: a radio button named like the goal,
+    in view, with none chosen."""
+    radios = [a for a in state["actions"] if a.get("kind") == "click" and a.get("role") == "radio" and not _hidden(a)]
+    return bool(radios) and not any(str(a.get("checked")).lower() == "true" for a in radios) and bool(named_alike(goal, radios))
+
+
+def back_and_forth(state, history):
+    """The last steps only scrolled on this page, and turned round."""
+    ways = []
+    for h in reversed(history):
+        if h["kind"] != "scroll" or _page_of(h["url"]) != _page_of(state["url"]):
+            break
+        ways.append(h["action"])
+    return len(set(ways)) > 1
+
+
 def undoes(action, state, history):
     """A click that puts back a checkbox or switch this run has just changed on this page (`was`: how it stood then)."""
     here = _page_of(state["url"])
@@ -440,6 +457,8 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
     picked = {}  # page of an item -> (the list it was opened from, its name there)
     seen, returned = {}, set()  # page -> (title, value) of what was opened to compare; pages gone back to for it
     passed, weighed, weighs, settled = {}, set(), 0, None  # links named like the goal; pages weighed; the first page it would end on
+    passed_by, gone_back = {}, set()  # page -> how far down an open question was; pages where the run went back to it
+    scrolled_on = set()  # page states where scrolling stayed on offer, though a question was open
     unreachable = set()  # (page, label) of controls that could not be pressed, time after time
     forks, went_back, forced = [], 0, None  # links passed over; times gone back for one; the one to take now
     redrawn = {}  # (page, label) -> times a click came too late because the page had replaced the control
@@ -627,7 +646,30 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                 decision = {"action": way, "operation": "CLICK", "probability": round(forced["p"], 3), "confidence": None,
                             "alternatives": [], "clicks": [], "usage": {}, "latency_ms": 0}
             else:
-                decision = await choose(state, anchored(goal, start_url, state["url"]), history)
+                # Scrolled past a question and back and forth after that: it is gone back to, and answered (2027-01-02,
+                # GOV.UK: "for a full leave year" was at the top, and the run went up and down below it eleven times).
+                here, asks, y = _page_of(state["url"]), open_question(goal, state), (state.get("scroll") or {}).get("y", 0)
+                if asks:
+                    passed_by[here] = y
+                turned = back_and_forth(state, history)
+                asks = asks and turned and state["marker"] not in scrolled_on
+                view = {**state, "actions": [a for a in state["actions"] if a.get("kind") not in ("scroll", "wait")]} if asks else state
+                if turned and not asks and here in passed_by and here not in gone_back:
+                    gone_back.add(here)
+                    delta = passed_by[here] - y
+                    way = next((a for a in state["actions"] if a.get("id") == ("scroll_up" if delta < 0 else "scroll_down")), None)
+                    decision = way and abs(delta) > 50 and {
+                        "action": {**way, "delta": delta}, "operation": "SCROLL_UP" if delta < 0 else "SCROLL_DOWN", "probability": 1.0,
+                        "confidence": None, "alternatives": [], "clicks": [], "usage": {}, "latency_ms": 0}
+                else:
+                    decision = None
+                decision = decision or await choose(view, anchored(goal, start_url, state["url"]), history)
+                if asks and (decision["operation"] != "CLICK" or decision["action"].get("role") != "radio"):
+                    scrolled_on.add(state["marker"])  # the question is not what the goal needs now: everything is offered again
+                    decisions += 1
+                    timing["decide_ms"] += decision["latency_ms"]
+                    add_usage(decide_usage, decision["usage"])
+                    continue
             forced = None
             decisions += 1
             timing["decide_ms"] += decision["latency_ms"]

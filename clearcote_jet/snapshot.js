@@ -806,6 +806,7 @@
   if (height>innerHeight*4) actions.push({id:'find_text',kind:'find',
     label:'Jump to words from the goal on this long page (a section, heading or item further away)'});
   actions.push({id:'wait',kind:'wait',label:'Wait for the page to update'});
-  return {url:location.href,title:document.title,ready:document.readyState,text,scroll:{y:scrollY,height,vh:innerHeight},
+  return {url:location.href,title:document.title,ready:document.readyState,
+    parsed:(performance.getEntriesByType('navigation')[0]?.domContentLoadedEventEnd||0)>0,text,scroll:{y:scrollY,height,vh:innerHeight},
     actions,marker:JSON.stringify(marker),page_key:JSON.stringify(page_key),guards,omitted_actions,...(rest.length ? {rest} : {})};
 })()
