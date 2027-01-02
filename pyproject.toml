@@ -1,6 +1,6 @@
 [project]
 name = "clearcote-jet"
-version = "0.5.17"
+version = "0.5.18"
 description = "Goal-driven browser agent for Clearcote: a fast decision model picks each step, Clearcote carries it out with human-paced input. MCP server, CLI and Python API."
 dynamic = ["readme"]
 license = "MIT"

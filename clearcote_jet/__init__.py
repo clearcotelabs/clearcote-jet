@@ -1,6 +1,6 @@
 """Goal-driven browser agent on Clearcote."""
 
-__version__ = "0.5.17"
+__version__ = "0.5.18"
 
 from .agent import run  # noqa: E402
 from .browser import Session  # noqa: E402
