@@ -68,7 +68,7 @@ If a required value is missing, return {"text": null}. Otherwise return {"text":
 
 GOAL_VALUE = """Choose the exact text from the goal to type into the selected field (`field` in state: its label, role
 and current value). Choose the complete value this field needs and nothing more: a city name without "from"/"to",
-a search query without "Search for", the whole date or time for a date or time field. A value that recent_actions show was already typed into another field belongs
+a station's name without the word "station" before it, a search query without "Search for", the whole date or time for a date or time field. A value that recent_actions show was already typed into another field belongs
 to that field. A form that asks for "your" name or details means those of the person the goal names. Choose NONE if the
 goal contains no value for this field."""
 

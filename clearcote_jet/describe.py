@@ -224,10 +224,14 @@ def unsearched(goal, state, history):
 
 def typed_in_vain(history):
     """The last step typed what it had typed in that field on that page before. Once more will not help either
-    (2027-01-02, a calculator site: the same search twelve times). A list that each Enter adds to gets one more try."""
+    (2027-01-02, a calculator site: the same search twelve times). A list that each Enter adds to gets one more try, and
+    a click in between is a reason to type it again: it closed the list of cities before one was picked."""
     last = history[-1] if history else {}
-    return last.get("kind") == "fill" and sum(
-        all(h.get(k) == last.get(k) for k in ("kind", "action", "text", "url")) for h in history) >= (3 if last.get("adds") else 2)
+    if last.get("kind") != "fill":
+        return False
+    since = max((i for i, h in enumerate(history) if h.get("kind") in ("click", "select", "back")), default=-1)
+    return sum(all(h.get(k) == last.get(k) for k in ("kind", "action", "text", "url")) for h in history[since + 1:]) >= (
+        3 if last.get("adds") else 2)
 
 
 def without_unit(text, action, state):

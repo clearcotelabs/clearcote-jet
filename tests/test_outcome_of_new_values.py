@@ -80,3 +80,4 @@ def test_the_same_words_in_the_same_field_again():
     assert not typed_in_vain([dog]) and not typed_in_vain([dog, step("Search", text="cat")]) and not typed_in_vain([])
     assert not typed_in_vain([dog, dog, step("Open", "click")]) and not typed_in_vain([{**dog, "adds": True}] * 2)
     assert typed_in_vain([{**dog, "adds": True}] * 3)
+    assert not typed_in_vain([dog, step("Dates", "click"), dog])
