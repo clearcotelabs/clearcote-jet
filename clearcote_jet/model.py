@@ -774,6 +774,23 @@ def in_state(page, most=40):
             if e.get("value") or any(k in e for k in ("checked", "selected", "pressed", "filled"))][:most]
 
 
+# Asked of a run that is about to end stuck, with the whole page around the last step (2027-01-02: 2 kinds of finished jobs
+# against 15 impossible ones: confirm 0.64-0.93 and left up to 0.26, against up to 0.76 and from 0.73).
+FINISHED = {
+    "confirm": "Does `page` confirm or show the result of the last of `steps` (a message that says so, the thing opened, a changed "
+               "entry), and is that step the very thing `goal` ends with? No when `page` shows an error, a refusal or a limit, or "
+               "asks for something more.",
+    "left": "Is there a part of `goal` that none of `steps` has done yet, or that `page` shows as refused or failed? Steps that "
+            "looked at pages to compare or find something count as done: do not doubt the choice they led to. No when each thing "
+            "`goal` asks to do has a step that did it."}
+
+
+async def finished(goal, history, page):
+    """(has a run that says it is stuck in fact done its goal, usage, milliseconds)"""
+    p, used, took = await yes_no({"goal": goal, "steps": _steps(history), "page": _shown(page)}, **FINISHED)
+    return p["confirm"] >= 0.5 and p["left"] < 0.4, used, took
+
+
 TWICE_MIN = 0.6
 
 

@@ -13,7 +13,7 @@ from .browser import BrowserClosed, StalePage
 from .describe import (Quote, Said, as_number, best_list, end_lines, irreversible, lookalike, named_alike, needs_asking, next_of,
                        only_looks, pending_step, plain, same_control, searchlike, starts_over, target_info, turns_page, typed_in_vain, unclear,
                        uncalculated, unlisted, unsaved, unsearched, why_asked, without_unit)
-from .model import (MAX_RANKED_BLOCKS, MET_MIN, RISKY_MIN, UNFINISHED_MIN, NeedsInput, add_usage, answered, choose, estimate_usd, field_context, field_text, goal_met,
+from .model import (MAX_RANKED_BLOCKS, MET_MIN, RISKY_MIN, UNFINISHED_MIN, NeedsInput, add_usage, answered, choose, estimate_usd, field_context, field_text, finished, goal_met,
                     page_view, quote_for, rank_blocks, second_look, resolve, resolve_redirects, risky, screen_anchor, split_chunks, twice, unfinished, weigh,
                     why_stopped)
 from .questions import MAX_SCROLL_STREAK, MAX_STEPS, MENU_SCROLL_STREAK, UNSENT
@@ -474,6 +474,7 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
     items, learned, pending, approved = [], None, None, None
     capture = session.capture_json(page) if learn else None
     reason = quote = None  # why it stopped (model.STOPPED and others), for the caller; the line of the page that answers
+    asked_finished = set()  # steps done when a stuck end was asked about
     pressed_twice = {}  # (steps done, button): would pressing it once more do the same thing twice?
     before_entry, doubted_at = None, -1  # the page's text before the last values were entered; steps done at the last doubt
     finish_checked, risks = set(), {}  # pages where DONE was checked for a press left out; (page, label, row) -> may be final
@@ -797,6 +798,21 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                         continue
                     status, detail = "done", "every part of the goal has a step that did it"
                     break
+            last = next((h for h in reversed(history) if h["kind"] not in ("scroll", "find", "wait")), None)
+            if (operation == "BLOCKED" and len(history) not in asked_finished and last and last["kind"] != "back"
+                    and last["page_changed"] and not last.get("looked")):
+                # The goal check can't know what earlier pages showed ("the most expensive one"), nor see a message that is
+                # not on screen. Asked once per step, before going back or trying other things, which could undo it.
+                asked_finished.add(len(history))
+                try:
+                    did, used, took = await finished(goal, history, await _shown(session, page, state))
+                except Exception:  # noqa: BLE001  a bonus, as above
+                    did, used, took = False, {}, 0
+                add_usage(decide_usage, used)
+                timing["decide_ms"] += took
+                if did:
+                    status, detail = "done", "every part of the goal has a step that did it"
+                    break
             if again and history[-1].get("row") == (action["item"][:70] if action.get("item") and action["item"] != action["label"] else None):
                 # The same button of the same row: "Delete" of the next message is another one.
                 # "The most expensive one" can't be confirmed on one product's page, and the button was pressed twice, as the
@@ -951,7 +967,7 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                 if operation == "BLOCKED" and await go_back():
                     continue
                 status = operation.lower()
-                if status == "done" and doubts.get(_page_of(state["url"])) == UNSENT and doubted_at == len(history):
+                if status == "done" and (doubt := doubts.get(_page_of(state["url"]))) and (doubt != UNSENT or doubted_at == len(history)):
                     reason, detail = "unsure", "probably done: a second look was not sure of it, so check the page"
                 if status == "blocked" and (void := no_value.get(_page_of(state["url"]))):
                     status, detail = "needs_input", Said("No value in the goal for field: ", Quote(void, bare=True))
