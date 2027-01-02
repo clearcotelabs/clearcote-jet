@@ -19,6 +19,12 @@ def test_the_likeliest_link_passed_over_is_taken():
     assert way_not_taken([], history) is None
 
 
+def test_a_doubted_page_settles_for_a_less_likely_link():
+    history, faint = [click("find more", "https://x.test/")], {**FORK, "p": 0.1}
+    assert way_not_taken([faint], history) is None  # stuck: only a likely one
+    assert way_not_taken([faint], history, least=agent.DETOUR_MIN) is faint
+
+
 def test_not_twice_and_not_after_something_was_changed():
     first = click("find more", "https://x.test/")
     assert way_not_taken([FORK], [first, click("Popular", "https://x.test/")]) is None
