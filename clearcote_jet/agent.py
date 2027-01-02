@@ -13,12 +13,13 @@ from .browser import BrowserClosed, StalePage
 from .describe import (Quote, Said, as_number, best_list, end_lines, irreversible, lookalike, named_alike, needs_asking, next_of,
                        only_looks, pending_step, plain, same_control, searchlike, starts_over, target_info, turns_page, typed_in_vain, unclear,
                        uncalculated, unlisted, unsaved, unsearched, why_asked, without_unit)
-from .model import (KIND_MIN, MAX_RANKED_BLOCKS, MET_MIN, NEIGHBOUR_MIN, RISKY_MIN, UNFINISHED_MIN, NeedsInput, add_usage, answered, choose, estimate_usd, field_context, field_text, finished, goal_met,
+from .model import (KIND_MIN, asks_made_up, made_up_kind, MAX_RANKED_BLOCKS, MET_MIN, NEIGHBOUR_MIN, RISKY_MIN, UNFINISHED_MIN, NeedsInput, add_usage, answered, choose, estimate_usd, field_context, field_text, finished, goal_met,
                     page_view, quote_for, rank_blocks, second_look, resolve, resolve_redirects, risky, screen_anchor, split_chunks, twice, unfinished, weigh,
                     why_stopped)
 from .questions import MAX_SCROLL_STREAK, MAX_STEPS, MENU_SCROLL_STREAK, NEXT_DOOR, OTHER_KIND, UNSENT
 from .rank import opened, ranking, ranks_by, same_item, value
 from .shortcut import find_shortcut
+from .values import KINDS, MadeUp
 from .slots import SECRETS, SLOT, MissingValue, Values, WrongSite, each_string, slots, token
 
 TOP_BLOCKS = 8
@@ -508,6 +509,7 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
     doubts = {}  # page -> what a second look at it said, where DONE was not believed
     no_value = {}  # page -> a field on it the goal has no value for
     kept = set()  # (page, label) of ticks left as this run put them
+    invent, made = None, MadeUp()  # whether the goal asks for made-up values (asked at the first field); the ones made
     counter = None  # the number the last click on a + or - button moved: see _counted
     asked_met = set()  # page states where a BLOCKED was already asked whether the goal is reached
     sought = {}  # name -> how many pages it was looked up on, further down, before turning to the next page
@@ -1101,7 +1103,29 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                     if pending_text and pending_text[0] == key:
                         text, text_info = pending_text[1], pending_text[2]
                     else:
-                        text, text_info = await field_text(context)
+                        kind = maybe = None
+                        if (action["kind"] == "fill" and not action.get("date") and not SLOT.search(goal or "")  # {{slots}}: the values are given
+                                and not searchlike({**action, "action": action["label"]})):
+                            # "Random, unique values": made in code, once per run (values.py). A model asked for
+                            # them types the same placeholder every time (2027-01-02).
+                            try:
+                                if invent is None:
+                                    invent, used, took = await asks_made_up(goal)
+                                    add_usage(decide_usage, used)
+                                    timing["value_ms"] += took
+                                if invent:
+                                    kind, maybe, used, took = await made_up_kind(context, KINDS)
+                            except Exception:  # noqa: BLE001  without an answer the goal's own words are used, as before
+                                invent, kind, maybe = bool(invent), None, None
+                        if not kind:
+                            try:
+                                text, text_info = await field_text(context)
+                            except NeedsInput:
+                                if not maybe:
+                                    raise
+                                kind = maybe  # the goal holds no value for it after all, and asks for made-up ones
+                        if kind:
+                            text, text_info = made.value(kind), {"model": "made up", "latency_ms": took, "usage": used, "billed": True}
                         text_calls += 1
                         timing["value_ms"] += text_info["latency_ms"]
                         add_usage(decide_usage if text_info.get("billed") else text_usage,
@@ -1347,6 +1371,7 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
         "block_scores": [round(scores[i], 3) for i in sorted(keep)] if scores else [],  # empty: not ranked
         "items": items,
         **({"second_look": look_said} if look_said else {}),
+        **({"made_up": dict(made.values)} if made.values else {}),  # what was typed for "random" values, so the caller has them
         **({"pending": pending} if pending else {}),
         **({"learned": learned} if learned else {}),
     }
