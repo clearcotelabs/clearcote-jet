@@ -57,3 +57,14 @@ def test_pressing_the_same_button_again_is_asked_about(monkeypatch, p, short, wo
 def test_add_to_cart_is_not_a_button_to_press_again_and_again():
     from clearcote_jet.agent import stepper
     assert all(stepper(x) for x in ("+", "Add guest", "More", "Increase")) and not stepper("Add to cart") and not stepper("Save")
+
+
+@pytest.mark.parametrize("confirm, left, did", [(0.93, 0.2, True), (0.7, 0.8, False), (0.1, 0.1, False)])
+def test_a_stuck_end_can_be_a_finished_job(monkeypatch, confirm, left, did):
+    async def yes_no(state, **questions):
+        assert set(questions) == {"confirm", "left"}
+        return {"confirm": confirm, "left": left}, {}, 0
+
+    monkeypatch.setattr(model, "yes_no", yes_no)
+    page = {"url": "u", "title": "t", "text": "Added to your cart"}
+    assert asyncio.run(model.finished("Put the dearest lamp in the cart", [], page))[0] is did
