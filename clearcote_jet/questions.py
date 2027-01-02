@@ -86,6 +86,9 @@ PLACEHOLDERS = ("A word in double braces in the goal, such as {{password}}, stan
                 "To enter that value, give the placeholder exactly as written, braces included.")
 
 # Said with the page where DONE looked too early (agent.py, model.unfinished).
+NEXT_DOOR = ("This page was checked and is probably only next door to what the goal asks for: a list, search results, a reference "
+             "or a page about something wider. Open the page itself: a result or link named after what the goal asks for, or "
+             "this site's menu, documentation or search. DONE only if it is right after all.")
 UNSENT = ("Something typed or chosen here has probably not been taken in yet: if a Submit, Search, Calculate, Apply or Save button "
           "was not pressed after it, CLICK that one. Never press again what was already pressed after it. DONE if nothing is left.")
 

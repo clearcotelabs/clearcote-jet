@@ -13,10 +13,10 @@ from .browser import BrowserClosed, StalePage
 from .describe import (Quote, Said, as_number, best_list, end_lines, irreversible, lookalike, named_alike, needs_asking, next_of,
                        only_looks, pending_step, plain, same_control, searchlike, starts_over, target_info, turns_page, typed_in_vain, unclear,
                        uncalculated, unlisted, unsaved, unsearched, why_asked, without_unit)
-from .model import (MAX_RANKED_BLOCKS, MET_MIN, RISKY_MIN, UNFINISHED_MIN, NeedsInput, add_usage, answered, choose, estimate_usd, field_context, field_text, finished, goal_met,
+from .model import (MAX_RANKED_BLOCKS, MET_MIN, NEIGHBOUR_MIN, RISKY_MIN, UNFINISHED_MIN, NeedsInput, add_usage, answered, choose, estimate_usd, field_context, field_text, finished, goal_met,
                     page_view, quote_for, rank_blocks, second_look, resolve, resolve_redirects, risky, screen_anchor, split_chunks, twice, unfinished, weigh,
                     why_stopped)
-from .questions import MAX_SCROLL_STREAK, MAX_STEPS, MENU_SCROLL_STREAK, UNSENT
+from .questions import MAX_SCROLL_STREAK, MAX_STEPS, MENU_SCROLL_STREAK, NEXT_DOOR, UNSENT
 from .rank import opened, ranking, ranks_by, same_item, value
 from .shortcut import find_shortcut
 from .slots import SECRETS, SLOT, MissingValue, Values, WrongSite, each_string, slots, token
@@ -921,13 +921,13 @@ async def _run(session, goal, page, on_step, history, confirm, learn, approve, m
                 # ended on a wrong page). One more question; only where the run just looked around, so that going on
                 # cannot do anything twice.
                 try:
-                    met, _, used, took = await second_look(goal, history, state)
+                    met, said, used, took = await second_look(goal, history, state)
                 except Exception:  # noqa: BLE001  a bonus: without an answer DONE stands
-                    met, used, took = True, {}, 0
+                    met, said, used, took = True, {}, {}, 0
                 add_usage(decide_usage, used)
                 timing["decide_ms"] += took
                 if not met:
-                    doubts[_page_of(state["url"])] = (
+                    doubts[_page_of(state["url"])] = NEXT_DOOR if said.get("neighbour", 0) >= NEIGHBOUR_MIN else (
                         "This page was checked and is probably not what the goal asks for: compare its title and address "
                         "with the goal, and look for the exact page or item. DONE only if it is right after all.")
                     state, verdict = {**state, "doubt": doubts[_page_of(state["url"])]}, None

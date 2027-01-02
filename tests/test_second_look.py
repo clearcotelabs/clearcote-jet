@@ -6,17 +6,18 @@ import pytest
 from clearcote_jet import browser, model
 
 
-@pytest.mark.parametrize("met, reached, not_reached, fine, doubt", [
-    (0.9, 0.95, 0.05, True, False),   # both ways round agree
-    (0.9, 0.2, 0.8, False, True),     # the steps look right, the page does not show it
-    (0.9, 0.55, 0.6, True, False),    # no clear answer: DONE stands
-    (0.3, 0.8, 0.2, False, False),    # a step is missing
+@pytest.mark.parametrize("met, reached, not_reached, neighbour, fine, doubt", [
+    (0.9, 0.95, 0.05, 0.1, True, False),   # both ways round agree
+    (0.9, 0.2, 0.8, 0.1, False, True),     # the steps look right, the page does not show it
+    (0.9, 0.55, 0.6, 0.3, True, False),    # no clear answer: DONE stands
+    (0.3, 0.8, 0.2, 0.1, False, False),    # a step is missing
+    (0.9, 0.86, 0.18, 0.86, False, True),  # it reads as done, but is next door: search results for the page asked for
 ])
-def test_a_page_is_asked_about_both_ways_round(monkeypatch, met, reached, not_reached, fine, doubt):
+def test_a_page_is_asked_about_both_ways_round(monkeypatch, met, reached, not_reached, neighbour, fine, doubt):
     async def post(url, key, body):
-        assert set(body["questions"]) == {"met", "reached", "not_reached"}  # one request
+        assert set(body["questions"]) == {"met", "reached", "not_reached", "neighbour"}  # one request
         return {"answers": {"met": {"choice": "MET", "probabilities": {"MET": met, "NOT_MET": 1 - met}},
-                            "reached": {"noul": reached}, "not_reached": {"noul": not_reached}}, "usage": {}}
+                            "reached": {"noul": reached}, "not_reached": {"noul": not_reached}, "neighbour": {"noul": neighbour}}, "usage": {}}
 
     monkeypatch.setattr(model, "post_json", post)
     monkeypatch.setattr(model, "decide_key", lambda: "k")

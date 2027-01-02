@@ -763,7 +763,14 @@ async def quote_for(goal, blocks):
 # Asked straight and the other way round, of the page alone: a page that is nearly right passes one of the two more often
 # than both (2027-01-02, 103 saved endings: 24 of 34 wrong ones doubted, 13 of 69 right ones).
 REACHED = {"reached": "Does the page show that every part of `goal` is achieved?",
-           "not_reached": "Does the page show that some part of `goal` is NOT achieved yet?"}
+           "not_reached": "Does the page show that some part of `goal` is NOT achieved yet?",
+           # Most wrong endings are next door to the right page. 2027-01-02, 124 saved endings asked three times: 24 of 24
+           # wrong ones seen, 18 of 348 right ones doubted, the same at any bar from 0.5 to 0.6.
+           "neighbour": "Is the page open now only a neighbour of what `goal` asks for: search results or a list where `goal` "
+                        "names one page, a listing of packages or products where it asks for an explanation, a technical "
+                        "reference of fields where it asks for an explanation, or a page about a wider or other subject that "
+                        "only has a section or mention of it?"}
+NEIGHBOUR_MIN = 0.55
 DOUBT_MIN, DOUBT_MAX = 0.7, 0.4  # doubted when "not reached" is at least, and "reached" below
 
 
@@ -825,7 +832,7 @@ async def second_look(goal, history, page):
     answers = result["answers"]
     met = validate_choice(answers.get("met", {}), MET)["probabilities"]["MET"]
     said = {"met": round(met, 2), **{k: round(answers[k]["noul"], 2) for k in REACHED}}
-    doubt = said["not_reached"] >= DOUBT_MIN and said["reached"] < DOUBT_MAX
+    doubt = said["not_reached"] >= DOUBT_MIN and said["reached"] < DOUBT_MAX or said["neighbour"] >= NEIGHBOUR_MIN
     return met >= 0.5 and not doubt, {**said, "doubt": doubt}, result.get("usage", {}), round((time.perf_counter() - started) * 1000)
 
 
